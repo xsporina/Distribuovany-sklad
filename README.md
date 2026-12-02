@@ -1,0 +1,2 @@
+# Distribuovany-sklad
+

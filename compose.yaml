@@ -1,0 +1,63 @@
+services:
+  app:
+    build: .
+    image: sklad-app
+    ports:
+      - "127.0.0.1:${APP_PORT:-8000}:8000"
+    networks:
+      default: {}
+      sync:
+        aliases:
+          - ${NODE_HOST}
+    environment: &app_environment
+      NODE_ID: ${NODE_ID}
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB}
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      PEER_IDS: ${PEER_IDS}
+      PEER_URLS: ${PEER_URLS}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+
+  worker:
+    image: sklad-app
+    command: ["python", "-m", "app.worker"]
+    environment: *app_environment
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      default: {}
+      sync: {}
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+
+networks:
+  default: {}
+  sync:
+    external: true
+    name: sklad-sync
