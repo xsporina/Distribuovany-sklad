@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+~$*.docx
+.env*
+frontend/logs/

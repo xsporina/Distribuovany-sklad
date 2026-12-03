@@ -1,26 +1,48 @@
+# Spustenie uzla:  docker compose up -d --build
+# Všetko, čo sa líši medzi uzlami, je v .env daného uzla.
+# Názov projektu (sklad-b) aj sieťový alias sa odvodia z NODE_ID.
+name: sklad-${NODE_ID:?Chýba NODE_ID v .env}
+
+# Logy všetkých kontajnerov sa posielajú (syslog cez UDP) na počítač
+# s prijímačom logov (frontend/log_receiver.py). `docker logs` funguje ďalej.
+x-logging: &logging
+  driver: syslog
+  options:
+    syslog-address: "udp://${LOG_ADDRESS:?Chýba LOG_ADDRESS v .env}"
+    syslog-format: rfc5424micro
+    tag: "{{.Name}}"
+
 services:
   app:
     build: .
     image: sklad-app
     ports:
-      - "127.0.0.1:${APP_PORT:-8000}:8000"
+      - "${APP_BIND:?Chýba APP_BIND v .env}:${APP_PORT:?Chýba APP_PORT v .env}:8000"
     networks:
-      default: {}
+      # Prevádzka z portu uzla ide cez sieť uzla, nie cez sklad-sync –
+      # inak by požiadavky z lokálnej siete vyzerali ako zo swarm siete.
+      default:
+        gw_priority: 1
       sync:
         aliases:
-          - ${NODE_HOST}
+          - sklad-${NODE_ID}
     environment: &app_environment
       NODE_ID: ${NODE_ID}
+      # Všetky uzly systému; uzol X je dostupný ako http://sklad-x:8000
+      NODES: ${NODES:-A,B,C}
       DB_HOST: db
       DB_PORT: 5432
-      DB_NAME: ${POSTGRES_DB}
-      DB_USER: ${POSTGRES_USER}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      PEER_IDS: ${PEER_IDS}
-      PEER_URLS: ${PEER_URLS}
+      DB_NAME: ${POSTGRES_DB:?Chýba POSTGRES_DB v .env}
+      DB_USER: ${POSTGRES_USER:?Chýba POSTGRES_USER v .env}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?Chýba POSTGRES_PASSWORD v .env}
+      SYNC_NETWORK: ${SYNC_NETWORK:?Chýba SYNC_NETWORK v .env}
+      LOCAL_NETWORK: ${LOCAL_NETWORK:?Chýba LOCAL_NETWORK v .env}
     depends_on:
       db:
         condition: service_healthy
+        restart: true
+    logging: *logging
+    restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
       interval: 5s
@@ -30,11 +52,13 @@ services:
   db:
     image: postgres:17
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Chýba POSTGRES_DB v .env}
+      POSTGRES_USER: ${POSTGRES_USER:?Chýba POSTGRES_USER v .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Chýba POSTGRES_PASSWORD v .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    logging: *logging
+    restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 2s
@@ -43,7 +67,7 @@ services:
 
   worker:
     image: sklad-app
-    command: ["python", "-m", "app.worker"]
+    command: ["python", "-m", "backend.node_sync.worker"]
     environment: *app_environment
     depends_on:
       app:
@@ -51,7 +75,40 @@ services:
     networks:
       default: {}
       sync: {}
+    logging: *logging
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 30 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  # Stavový panel (Streamlit) – zobrazuje všetky uzly, pýta sa ich
+  # cez sieť sklad-sync (iba GET /status, GET /db a POST /sync/run).
+  # Predvolene sa nespúšťa; zapne sa: docker compose --profile panel up -d
+  panel:
+    image: sklad-app
+    command: ["streamlit", "run", "frontend/panel.py", "--server.headless", "true",
+              "--server.port", "8501", "--browser.gatherUsageStats", "false"]
+    profiles: ["panel"]
+    ports:
+      - "${APP_BIND:?Chýba APP_BIND v .env}:${PANEL_PORT:?Chýba PANEL_PORT v .env}:8501"
+    environment:
+      NODES: ${NODES:-A,B,C}
+    networks:
+      sync: {}
+    depends_on:
+      app:
+        condition: service_healthy
+    logging: *logging
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
 
 volumes:
   postgres_data:

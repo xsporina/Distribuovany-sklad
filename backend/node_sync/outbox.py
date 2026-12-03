@@ -1,4 +1,3 @@
-import os
 from collections.abc import Mapping
 from typing import Any
 from uuid import uuid4
@@ -6,18 +5,8 @@ from uuid import uuid4
 from psycopg import Cursor
 from psycopg.types.json import Jsonb
 
-from app.payload import build_payload, checksum
-
-
-def peer_ids() -> list[str]:
-    node_id = os.environ["NODE_ID"]
-    return sorted(
-        {
-            peer.strip()
-            for peer in os.environ["PEER_IDS"].split(",")
-            if peer.strip() and peer.strip() != node_id
-        }
-    )
+from backend.config import PEER_IDS
+from backend.node_sync.payload import build_payload, checksum
 
 
 def enqueue_material_change(
@@ -30,16 +19,16 @@ def enqueue_material_change(
     payload_checksum = checksum(payload)
     operation_id = uuid4()
 
-    for target in peer_ids():
+    for target in PEER_IDS:
         cursor.execute(
             """
             INSERT INTO outbox (
-                operation_id,
-                target_node_id,
+                operacia_id,
+                cielovy_uzol,
                 material_id,
-                material_version,
-                payload,
-                checksum
+                verzia_materialu,
+                data,
+                kontrolny_sucet
             )
             VALUES (%s, %s, %s, %s, %s, %s)
             """,
@@ -47,7 +36,7 @@ def enqueue_material_change(
                 operation_id,
                 target,
                 material["id"],
-                material["version"],
+                material["verzia"],
                 Jsonb(payload),
                 payload_checksum,
             ),

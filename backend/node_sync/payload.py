@@ -28,12 +28,12 @@ def _timestamp(value: datetime | None) -> str | None:
 def material_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
-        "warehouse_id": row["warehouse_id"],
-        "name": row["name"],
-        "quantity_kg": _quantity(row["quantity_kg"]),
-        "version": int(row["version"]),
-        "modified_at": _timestamp(row["modified_at"]),
-        "deleted_at": _timestamp(row["deleted_at"]),
+        "sklad_id": row["sklad_id"],
+        "nazov": row["nazov"],
+        "mnozstvo_kg": _quantity(row["mnozstvo_kg"]),
+        "verzia": int(row["verzia"]),
+        "upravene": _timestamp(row["upravene"]),
+        "zmazane": _timestamp(row["zmazane"]),
     }
 
 
@@ -41,11 +41,11 @@ def movement_payload(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "id": row["id"],
         "material_id": row["material_id"],
-        "warehouse_id": row["warehouse_id"],
-        "type": row["type"],
-        "quantity_kg": _quantity(row["quantity_kg"]),
-        "resulting_version": int(row["resulting_version"]),
-        "created_at": _timestamp(row["created_at"]),
+        "sklad_id": row["sklad_id"],
+        "typ": row["typ"],
+        "mnozstvo_kg": _quantity(row["mnozstvo_kg"]),
+        "vysledna_verzia": int(row["vysledna_verzia"]),
+        "vytvorene": _timestamp(row["vytvorene"]),
     }
 
 
@@ -55,7 +55,7 @@ def build_payload(
 ) -> dict[str, Any]:
     return {
         "material": material_payload(material),
-        "movement": movement_payload(movement) if movement is not None else None,
+        "pohyb": movement_payload(movement) if movement is not None else None,
     }
 
 
