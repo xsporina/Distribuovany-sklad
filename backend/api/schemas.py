@@ -33,7 +33,6 @@ class MaterialState(BaseModel):
     )
     verzia: int = Field(ge=1)
     upravene: AwareDatetime
-    zmazane: AwareDatetime | None = None
 
 
 class MovementState(BaseModel):
@@ -53,6 +52,7 @@ class MovementState(BaseModel):
 class SyncPayload(BaseModel):
     material: MaterialState
     pohyb: MovementState | None = None
+    zmazanie: bool = False
 
 
 class SyncOperation(BaseModel):

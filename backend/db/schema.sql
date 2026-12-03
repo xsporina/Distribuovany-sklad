@@ -2,8 +2,7 @@ CREATE SEQUENCE IF NOT EXISTS materialy_id_seq;
 CREATE SEQUENCE IF NOT EXISTS pohyby_id_seq;
 
 -- Aktuálny stav materiálu. Upravovať ho smie iba vlastník (sklad_id),
--- ostatné uzly držia repliku. Vymazanie je logické (tombstone v stĺpci zmazane),
--- aby sa dalo replikovať ako bežná zmena s vyššou verziou.
+-- ostatné uzly držia repliku. Zmazaný materiál sa z tabuľky odstráni.
 CREATE TABLE IF NOT EXISTS materialy (
     id VARCHAR(50) PRIMARY KEY,
     sklad_id TEXT NOT NULL,
@@ -11,15 +10,15 @@ CREATE TABLE IF NOT EXISTS materialy (
     mnozstvo_kg NUMERIC(14, 2) NOT NULL DEFAULT 0 CHECK (mnozstvo_kg >= 0),
     verzia BIGINT NOT NULL DEFAULT 1 CHECK (verzia >= 1),
     upravene TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    zmazane TIMESTAMPTZ,
     UNIQUE (sklad_id, id)
 );
 
 -- História pohybov (príjem / výdaj). Záznamy sú nemenné, takže replikácia
--- je jednoduchá: vložiť, ak ešte neexistuje.
+-- je jednoduchá: vložiť, ak ešte neexistuje. So zmazaním materiálu
+-- sa zmažú aj jeho pohyby.
 CREATE TABLE IF NOT EXISTS pohyby (
     id VARCHAR(50) PRIMARY KEY,
-    material_id VARCHAR(50) NOT NULL REFERENCES materialy (id),
+    material_id VARCHAR(50) NOT NULL REFERENCES materialy (id) ON DELETE CASCADE,
     sklad_id TEXT NOT NULL,
     typ VARCHAR(10) NOT NULL CHECK (typ IN ('prijem', 'vydaj')),
     mnozstvo_kg NUMERIC(14, 2) NOT NULL CHECK (mnozstvo_kg > 0),

@@ -50,13 +50,33 @@ def receive_sync(operation: SyncOperation):
     )
 
     if (
-        checksum({"material": incoming_material, "pohyb": incoming_movement})
+        checksum(
+            {
+                "material": incoming_material,
+                "pohyb": incoming_movement,
+                "zmazanie": operation.data.zmazanie,
+            }
+        )
         != operation.kontrolny_sucet
     ):
         raise HTTPException(
             status_code=422,
             detail="Kontrolný súčet nesedí – dáta sa pri prenose poškodili.",
         )
+
+    if operation.data.zmazanie:
+        # Zmaže materiál aj jeho pohyby. Ak už neexistuje, zmazanie prišlo
+        # opakovane – príjem je idempotentný. Staršia zmena ho znovu nevytvorí,
+        # lebo outbox posiela operácie na každý uzol v poradí, v akom vznikli.
+        with get_connection() as connection:
+            deleted = connection.execute(
+                "DELETE FROM materialy WHERE id = %s AND sklad_id = %s RETURNING id",
+                (material.id, material.sklad_id),
+            ).fetchone()
+        return {
+            "operacia_id": str(operation.operacia_id),
+            "stav": "aplikovana" if deleted else "uz_aktualna",
+        }
 
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
@@ -66,15 +86,14 @@ def receive_sync(operation: SyncOperation):
                 """
                 INSERT INTO materialy (
                     id, sklad_id, nazov,
-                    mnozstvo_kg, verzia, upravene, zmazane
+                    mnozstvo_kg, verzia, upravene
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE
                 SET nazov = EXCLUDED.nazov,
                     mnozstvo_kg = EXCLUDED.mnozstvo_kg,
                     verzia = EXCLUDED.verzia,
-                    upravene = EXCLUDED.upravene,
-                    zmazane = EXCLUDED.zmazane
+                    upravene = EXCLUDED.upravene
                 WHERE materialy.sklad_id = EXCLUDED.sklad_id
                   AND materialy.verzia < EXCLUDED.verzia
                 RETURNING id
@@ -86,7 +105,6 @@ def receive_sync(operation: SyncOperation):
                     material.mnozstvo_kg,
                     material.verzia,
                     material.upravene,
-                    material.zmazane,
                 ),
             )
             material_applied = cursor.fetchone() is not None

@@ -48,16 +48,10 @@ def build_manifest(cursor: Cursor[Any]) -> dict[str, Any]:
             ),
         }
 
-    deleted = sum(1 for material in materials if material["zmazane"] is not None)
-
     return {
         "uzol": NODE_ID,
         "kontrolny_sucet": checksum({"materialy": materials, "pohyby": movements}),
-        "materialy": {
-            "spolu": len(materials),
-            "aktivne": len(materials) - deleted,
-            "zmazane": deleted,
-        },
+        "materialy": {"spolu": len(materials)},
         "pohyby": {"spolu": len(movements)},
         "podla_vlastnika": by_owner,
         "polozky": [
@@ -65,7 +59,6 @@ def build_manifest(cursor: Cursor[Any]) -> dict[str, Any]:
                 "id": material["id"],
                 "sklad_id": material["sklad_id"],
                 "verzia": material["verzia"],
-                "zmazany": material["zmazane"] is not None,
                 "kontrolny_sucet": checksum(material),
             }
             for material in materials
@@ -178,7 +171,7 @@ def get_database_content():
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
                 """
-                SELECT id, sklad_id, nazov, mnozstvo_kg, verzia, upravene, zmazane
+                SELECT id, sklad_id, nazov, mnozstvo_kg, verzia, upravene
                 FROM materialy
                 ORDER BY id
                 """

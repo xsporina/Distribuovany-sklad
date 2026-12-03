@@ -80,7 +80,7 @@ def status_row(url, node):
 
 
 def own_materials(url):
-    """Nezmazané materiály, ktoré vlastní uzol na adrese url.
+    """Materiály, ktoré vlastní uzol na adrese url.
     None, ak uzol neodpovedá alebo z tejto siete nepovoľuje zmeny."""
     try:
         health = requests.get(f"{url}/health", timeout=2)

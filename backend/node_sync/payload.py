@@ -33,7 +33,6 @@ def material_payload(row: Mapping[str, Any]) -> dict[str, Any]:
         "mnozstvo_kg": _quantity(row["mnozstvo_kg"]),
         "verzia": int(row["verzia"]),
         "upravene": _timestamp(row["upravene"]),
-        "zmazane": _timestamp(row["zmazane"]),
     }
 
 
@@ -52,10 +51,13 @@ def movement_payload(row: Mapping[str, Any]) -> dict[str, Any]:
 def build_payload(
     material: Mapping[str, Any],
     movement: Mapping[str, Any] | None = None,
+    deleted: bool = False,
 ) -> dict[str, Any]:
+    """Zmena materiálu (s pohybom alebo bez neho), alebo jeho zmazanie."""
     return {
         "material": material_payload(material),
         "pohyb": movement_payload(movement) if movement is not None else None,
+        "zmazanie": deleted,
     }
 
 

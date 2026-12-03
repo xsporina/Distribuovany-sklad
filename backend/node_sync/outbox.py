@@ -13,9 +13,10 @@ def enqueue_material_change(
     cursor: Cursor[Any],
     material: Mapping[str, Any],
     movement: Mapping[str, Any] | None = None,
+    deleted: bool = False,
 ) -> None:
     """Zapíše zmenu do outboxu v tej istej transakcii ako samotnú zmenu."""
-    payload = build_payload(material, movement)
+    payload = build_payload(material, movement, deleted)
     payload_checksum = checksum(payload)
     operation_id = uuid4()
 

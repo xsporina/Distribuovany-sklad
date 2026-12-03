@@ -41,11 +41,6 @@ def _lock_own_material(cursor: Cursor[Any], material_id: str) -> dict[str, Any]:
     return material
 
 
-def _ensure_not_deleted(material: dict[str, Any]) -> None:
-    if material["zmazane"] is not None:
-        raise HTTPException(status_code=409, detail="Materiál je vymazaný.")
-
-
 @router.post("/materials", status_code=201)
 def create_material(material: MaterialCreate):
     with get_connection() as connection:
@@ -69,18 +64,10 @@ def create_material(material: MaterialCreate):
 
 
 @router.get("/materials")
-def get_materials(include_deleted: bool = False):
+def get_materials():
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute(
-                """
-                SELECT *
-                FROM materialy
-                WHERE %s OR zmazane IS NULL
-                ORDER BY id
-                """,
-                (include_deleted,),
-            )
+            cursor.execute("SELECT * FROM materialy ORDER BY id")
             return cursor.fetchall()
 
 
@@ -105,7 +92,6 @@ def update_material(material_id: str, update: MaterialUpdate):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             material = _lock_own_material(cursor, material_id)
-            _ensure_not_deleted(material)
 
             # Rovnaký názov = žiadna zmena, nová verzia nevznikne.
             if material["nazov"] == update.nazov:
@@ -134,7 +120,6 @@ def move_material(material_id: str, movement: MaterialMovement):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             material = _lock_own_material(cursor, material_id)
-            _ensure_not_deleted(material)
 
             if movement.typ == "prijem":
                 new_quantity = material["mnozstvo_kg"] + movement.mnozstvo_kg
@@ -200,23 +185,9 @@ def delete_material(material_id: str):
         with connection.cursor(row_factory=dict_row) as cursor:
             material = _lock_own_material(cursor, material_id)
 
-            # Opakované vymazanie je idempotentné – nevznikne nová verzia.
-            if material["zmazane"] is not None:
-                return material
+            # Zmaže materiál aj jeho pohyby (ON DELETE CASCADE).
+            cursor.execute("DELETE FROM materialy WHERE id = %s", (material_id,))
 
-            cursor.execute(
-                """
-                UPDATE materialy
-                SET zmazane = CURRENT_TIMESTAMP,
-                    verzia = verzia + 1,
-                    upravene = CURRENT_TIMESTAMP
-                WHERE id = %s
-                RETURNING *
-                """,
-                (material_id,),
-            )
-            deleted = fetch_one(cursor)
+            enqueue_material_change(cursor, material, deleted=True)
 
-            enqueue_material_change(cursor, deleted)
-
-    return deleted
+    return material
