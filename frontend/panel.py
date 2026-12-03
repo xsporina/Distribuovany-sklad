@@ -79,6 +79,79 @@ def status_row(url, node):
     }
 
 
+def own_materials(url):
+    """Nezmazané materiály, ktoré vlastní uzol na adrese url.
+    None, ak uzol neodpovedá alebo z tejto siete nepovoľuje zmeny."""
+    try:
+        health = requests.get(f"{url}/health", timeout=2)
+        materials = requests.get(f"{url}/materials", timeout=2)
+    except requests.RequestException:
+        return None
+    if not (health.ok and materials.ok):
+        return None
+    node_id = health.json()["uzol"]
+    return [m for m in materials.json() if m["sklad_id"] == node_id]
+
+
+def call_api(method, url, **kwargs):
+    """Zavolá endpoint, ktorý mení dáta, a výsledok ukáže po obnovení stránky."""
+    try:
+        response = requests.request(method, url, timeout=5, **kwargs)
+        if response.ok:
+            message = "Hotovo."
+        else:
+            message = f"Chyba {response.status_code}: {response.json().get('detail')}"
+    except requests.RequestException:
+        message = f"{url} neodpovedá."
+    st.session_state["vysledok"] = message
+    st.rerun()
+
+
+def edit_section():
+    """Formuláre na zmenu dát – materiál sa dá meniť iba na uzle, ktorý ho vlastní."""
+    st.subheader("Úpravy")
+    if "vysledok" in st.session_state:
+        st.info(st.session_state.pop("vysledok"))
+
+    url = st.selectbox("Uzol", NODE_URLS)
+    materials = own_materials(url)
+    if materials is None:
+        st.warning("Uzol neodpovedá alebo z tejto siete nepovoľuje zmeny.")
+        return
+
+    labels = {f"{m['id']} – {m['nazov']} ({m['mnozstvo_kg']} kg)": m["id"] for m in materials}
+    add_tab, move_tab, rename_tab, delete_tab = st.tabs(
+        ["Pridať materiál", "Príjem / výdaj", "Premenovať", "Zmazať"]
+    )
+
+    with add_tab, st.form("pridat"):
+        name = st.text_input("Názov")
+        if st.form_submit_button("Pridať"):
+            call_api("POST", f"{url}/materials", json={"nazov": name})
+
+    with move_tab, st.form("pohyb"):
+        label = st.selectbox("Materiál", labels)
+        kind = st.radio("Typ", ["prijem", "vydaj"], horizontal=True)
+        amount = st.number_input("Množstvo (kg)", min_value=0.01, value=1.0, format="%.2f")
+        if st.form_submit_button("Zapísať") and label:
+            call_api(
+                "POST",
+                f"{url}/materials/{labels[label]}/movement",
+                json={"typ": kind, "mnozstvo_kg": f"{amount:.2f}"},
+            )
+
+    with rename_tab, st.form("premenovat"):
+        label = st.selectbox("Materiál", labels)
+        name = st.text_input("Nový názov")
+        if st.form_submit_button("Premenovať") and label:
+            call_api("PATCH", f"{url}/materials/{labels[label]}", json={"nazov": name})
+
+    with delete_tab, st.form("zmazat"):
+        label = st.selectbox("Materiál", labels)
+        if st.form_submit_button("Zmazať") and label:
+            call_api("DELETE", f"{url}/materials/{labels[label]}")
+
+
 st.set_page_config(page_title="Stav uzlov", layout="wide")
 st.title("Distribuovaný sklad – stav uzlov")
 
@@ -88,6 +161,8 @@ if st.button("Spustiť synchronizáciu na všetkých uzloch"):
             requests.post(f"{url}/sync/run", timeout=30)
         except requests.RequestException:
             st.toast(f"{url} neodpovedá")
+
+edit_section()
 
 
 @st.fragment(run_every=3)
