@@ -28,8 +28,7 @@ CREATE TABLE IF NOT EXISTS pohyby (
 );
 
 -- Neodoslané operácie, jeden riadok pre každý cieľový uzol.
---   caka       – čaká na odoslanie alebo opakovanie
---   odmietnuta – cieľ operáciu natrvalo odmietol, ďalšie opakovanie nepomôže
+-- Riadok sa zmaže, až keď cieľ operáciu potvrdí.
 CREATE TABLE IF NOT EXISTS outbox (
     poradie BIGINT GENERATED ALWAYS AS IDENTITY,
     operacia_id UUID NOT NULL,
@@ -38,8 +37,6 @@ CREATE TABLE IF NOT EXISTS outbox (
     verzia_materialu BIGINT NOT NULL,
     data JSONB NOT NULL,
     kontrolny_sucet CHAR(64) NOT NULL,
-    stav VARCHAR(10) NOT NULL DEFAULT 'caka'
-        CHECK (stav IN ('caka', 'odmietnuta')),
     vytvorene TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     pokusy INTEGER NOT NULL DEFAULT 0,
     dalsi_pokus TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -62,6 +59,5 @@ CREATE TABLE IF NOT EXISTS dostupnost_uzlov (
     chyba TEXT
 );
 
-CREATE INDEX IF NOT EXISTS outbox_caka_idx
-    ON outbox (cielovy_uzol, poradie)
-    WHERE stav = 'caka';
+CREATE INDEX IF NOT EXISTS outbox_poradie_idx
+    ON outbox (cielovy_uzol, poradie);

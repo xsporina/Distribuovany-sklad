@@ -1,6 +1,6 @@
-"""Endpointy o stave uzla: /health, /manifest, /status a /db.
+"""Endpointy o stave uzla: /health, /status a /db.
 
-Manifest opisuje dáta uzla tak, aby sa dali porovnať medzi uzlami:
+Manifest (súčasť /status) opisuje dáta uzla tak, aby sa dali porovnať medzi uzlami:
 počty, ID a verzie materiálov a kontrolné súčty (celkový, podľa vlastníka
 a pre každý materiál). Používa rovnakú kanonickú podobu dát ako replikácia,
 takže dva uzly s rovnakými dátami majú vždy rovnaký kontrolný súčet.
@@ -75,11 +75,10 @@ def build_status() -> dict[str, Any]:
                 """
                 SELECT
                     cielovy_uzol,
-                    count(*) FILTER (WHERE stav = 'caka') AS caka,
-                    count(*) FILTER (WHERE stav = 'odmietnuta') AS odmietnute,
-                    max(pokusy) FILTER (WHERE stav = 'caka') AS pokusy,
-                    min(vytvorene) FILTER (WHERE stav = 'caka') AS najstarsia_caka_od,
-                    min(dalsi_pokus) FILTER (WHERE stav = 'caka') AS dalsi_pokus,
+                    count(*) AS caka,
+                    max(pokusy) AS pokusy,
+                    min(vytvorene) AS najstarsia_caka_od,
+                    min(dalsi_pokus) AS dalsi_pokus,
                     (array_agg(posledna_chyba ORDER BY poradie DESC)
                         FILTER (WHERE posledna_chyba IS NOT NULL))[1] AS posledna_chyba
                 FROM outbox
@@ -115,7 +114,6 @@ def build_status() -> dict[str, Any]:
         row = outbox_rows.get(peer)
         outbox[peer] = {
             "caka": int(row["caka"]) if row else 0,
-            "odmietnute": int(row["odmietnute"]) if row else 0,
             "pokusy": int(row["pokusy"] or 0) if row else 0,
             "najstarsia_caka_od": _iso(row["najstarsia_caka_od"]) if row else None,
             "dalsi_pokus": _iso(row["dalsi_pokus"]) if row else None,
@@ -152,13 +150,6 @@ def health_check():
     }
 
 
-@router.get("/manifest")
-def get_manifest():
-    with get_connection() as connection:
-        with connection.cursor(row_factory=dict_row) as cursor:
-            return build_manifest(cursor)
-
-
 @router.get("/status")
 def get_status():
     return build_status()
@@ -189,7 +180,7 @@ def get_database_content():
 
             cursor.execute(
                 """
-                SELECT cielovy_uzol, material_id, verzia_materialu, stav,
+                SELECT cielovy_uzol, material_id, verzia_materialu,
                        pokusy, dalsi_pokus, posledna_chyba
                 FROM outbox
                 ORDER BY poradie

@@ -30,20 +30,22 @@ else:
 
 # Logy zo všetkých uzlov, ktoré zbiera frontend/log_receiver.py.
 LOG_FILE = Path(__file__).parent / "logs" / "uzly.log"
-# Pravidelné požiadavky healthchecku a panela – v logoch ich predvolene skryjeme.
-ROUTINE_REQUESTS = ('"GET /health ', '"GET /status ', '"GET /db ')
+# Značka riadkov logu so zmenou dát, ktorú urobil človek (backend/api/materials.py).
+CHANGE_MARKER = "ZMENA: "
 
 
 def load_logs(limit=300):
-    """Posledné riadky logov, najnovšie navrchu."""
+    """Posledné zmeny dát z logov uzlov, najnovšie navrchu."""
     rows = []
-    for line in reversed(LOG_FILE.read_text(encoding="utf-8").splitlines()[-limit:]):
+    for line in reversed(LOG_FILE.read_text(encoding="utf-8").splitlines()):
         parts = line.split("\t", 2)
-        if len(parts) == 3:
+        if len(parts) == 3 and CHANGE_MARKER in parts[2]:
             time, container, message = parts
             # kontajner sklad-a-app-1 -> uzol A
             node = container.split("-")[1].upper() if container.startswith("sklad-") else ""
-            rows.append({"Čas": time, "Uzol": node, "Kontajner": container, "Správa": message})
+            rows.append({"Čas": time, "Uzol": node, "Zmena": message.split(CHANGE_MARKER, 1)[1]})
+            if len(rows) == limit:
+                break
     return rows
 
 
@@ -196,14 +198,8 @@ def panel():
         st.subheader("Logy uzlov")
         logs = load_logs()
         node_filter = st.selectbox("Uzol", ["všetky", *sorted({row["Uzol"] for row in logs})])
-        hide_routine = st.checkbox("Skryť healthcheck a požiadavky panela", value=True)
         st.dataframe(
-            [
-                row
-                for row in logs
-                if (node_filter == "všetky" or row["Uzol"] == node_filter)
-                and not (hide_routine and any(r in row["Správa"] for r in ROUTINE_REQUESTS))
-            ],
+            [row for row in logs if node_filter == "všetky" or row["Uzol"] == node_filter],
             hide_index=True,
         )
 

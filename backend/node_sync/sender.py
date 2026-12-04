@@ -3,13 +3,14 @@
 Každý cieľový uzol sa spracúva samostatne:
   * advisory lock zabráni tomu, aby worker a ručné spustenie
     (/sync/run) posielali na ten istý uzol súčasne,
-  * prvá dočasná chyba (uzol nedostupný, 5xx, timeout) zastaví odosielanie
-    na daný uzol, takže nedostupný uzol nebrzdí ostatné,
-  * opakovanie má exponenciálny odstup (backoff) určený najstaršou operáciou,
-  * trvalé odmietnutie (4xx) presunie operáciu do stavu 'odmietnuta', aby
-    neblokovala ďalšie operácie.
+  * prvá chyba (uzol nedostupný, odmietnutie, timeout) zastaví odosielanie
+    na daný uzol, takže chybný uzol nebrzdí ostatné,
+  * po chybe sa odosielanie na daný uzol zopakuje RETRY_SECONDS sekúnd
+    po začiatku neúspešného pokusu (CURRENT_TIMESTAMP = začiatok transakcie).
 Operácia sa z outboxu zmaže až po platnom potvrdení – doručenie je
 „at least once“, duplicity rieši idempotentný príjem na strane cieľa.
+Žiadna operácia sa nezahodí a poradie sa zachová: ak ju cieľ odmietne
+(napr. beží na ňom staršia verzia), zopakuje sa, kým ju neprijme.
 """
 
 import json
@@ -20,22 +21,18 @@ from urllib.request import Request, urlopen
 from psycopg.rows import dict_row
 
 from backend.config import NODE_ID, PEER_IDS, peer_url
-from backend.db.connection import get_connection
+from backend.db.connection import fetch_one, get_connection
 
 BATCH_SIZE = 50
 REQUEST_TIMEOUT_SECONDS = 5
-MAX_BACKOFF_SECONDS = 30
+RETRY_SECONDS = 5
 
 # Stavy cieľa, pri ktorých synchronizácia nezlyhala.
 _OK_STATES = {"ok", "caka_na_pokus", "obsadeny"}
 
 
-class TransientError(Exception):
-    """Dočasná chyba – operácia sa neskôr zopakuje."""
-
-
-class PermanentError(Exception):
-    """Cieľ operáciu odmietol – opakovanie nepomôže."""
+class SendError(Exception):
+    """Operáciu sa nepodarilo doručiť – neskôr sa zopakuje."""
 
 
 def _error_detail(error: HTTPError) -> str:
@@ -57,27 +54,25 @@ def _send(base_url: str, body: dict[str, Any]) -> None:
         with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             acknowledgement = json.load(response)
     except HTTPError as error:
-        message = f"HTTP {error.code}: {_error_detail(error)}"
-        if error.code in (408, 429) or error.code >= 500:
-            raise TransientError(message) from error
-        raise PermanentError(message) from error
+        raise SendError(f"HTTP {error.code}: {_error_detail(error)}") from error
     except (URLError, OSError) as error:
         reason = getattr(error, "reason", error)
-        raise TransientError(f"Uzol je nedostupný: {reason}") from error
+        raise SendError(f"Uzol je nedostupný: {reason}") from error
     except ValueError as error:
-        raise TransientError("Odpoveď uzla nie je platný JSON.") from error
+        raise SendError("Odpoveď uzla nie je platný JSON.") from error
 
     if (
         not isinstance(acknowledgement, dict)
         or acknowledgement.get("operacia_id") != body["operacia_id"]
         or acknowledgement.get("stav") not in ("aplikovana", "uz_aktualna")
     ):
-        raise TransientError("Neplatné potvrdenie prijatia.")
+        raise SendError("Neplatné potvrdenie prijatia.")
 
 
-def _sync_target(target: str, force: bool) -> dict[str, Any]:
+def sync_target(target: str, force: bool) -> dict[str, Any]:
+    """Odošle čakajúce operácie jednému uzlu."""
     base_url = peer_url(target)
-    result: dict[str, Any] = {"stav": "ok", "odoslane": 0, "odmietnute": 0, "chyba": None}
+    result: dict[str, Any] = {"stav": "ok", "odoslane": 0, "chyba": None}
 
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
@@ -106,9 +101,10 @@ def _sync_target(target: str, force: bool) -> dict[str, Any]:
                         operacia_id,
                         data,
                         kontrolny_sucet,
-                        dalsi_pokus <= CURRENT_TIMESTAMP AS due
+                        dalsi_pokus <= CURRENT_TIMESTAMP AS due,
+                        EXTRACT(EPOCH FROM dalsi_pokus - CURRENT_TIMESTAMP) AS wait
                     FROM outbox
-                    WHERE cielovy_uzol = %s AND stav = 'caka'
+                    WHERE cielovy_uzol = %s
                     ORDER BY poradie
                     LIMIT %s
                     """,
@@ -118,6 +114,7 @@ def _sync_target(target: str, force: bool) -> dict[str, Any]:
 
                 if items and not force and not items[0]["due"]:
                     result["stav"] = "caka_na_pokus"
+                    result["dalsi_pokus_o_s"] = float(items[0]["wait"])
                     items = []
 
                 for item in items:
@@ -131,42 +128,24 @@ def _sync_target(target: str, force: bool) -> dict[str, Any]:
                     try:
                         _send(base_url, body)
 
-                    except PermanentError as error:
-                        cursor.execute(
-                            """
-                            UPDATE outbox
-                            SET stav = 'odmietnuta',
-                                pokusy = pokusy + 1,
-                                posledna_chyba = %s
-                            WHERE operacia_id = %s AND cielovy_uzol = %s
-                            """,
-                            (str(error)[:2000], item["operacia_id"], target),
-                        )
-                        result["odmietnute"] += 1
-                        result["chyba"] = str(error)
-                        continue
-
-                    except TransientError as error:
+                    except SendError as error:
                         cursor.execute(
                             """
                             UPDATE outbox
                             SET pokusy = pokusy + 1,
                                 dalsi_pokus = CURRENT_TIMESTAMP
-                                    + make_interval(secs => LEAST(
-                                        %s::double precision,
-                                        power(2, LEAST(pokusy, 10))
-                                    )),
+                                    + make_interval(secs => %s::double precision),
                                 posledna_chyba = %s
                             WHERE operacia_id = %s AND cielovy_uzol = %s
                             """,
                             (
-                                MAX_BACKOFF_SECONDS,
+                                RETRY_SECONDS,
                                 str(error)[:2000],
                                 item["operacia_id"],
                                 target,
                             ),
                         )
-                        result["stav"] = "nedostupny"
+                        result["stav"] = "chyba"
                         result["chyba"] = str(error)
                         break
 
@@ -180,18 +159,10 @@ def _sync_target(target: str, force: bool) -> dict[str, Any]:
                     result["odoslane"] += 1
 
             cursor.execute(
-                """
-                SELECT
-                    count(*) FILTER (WHERE stav = 'caka') AS caka,
-                    count(*) FILTER (WHERE stav = 'odmietnuta') AS odmietnute_spolu
-                FROM outbox
-                WHERE cielovy_uzol = %s
-                """,
+                "SELECT count(*) AS caka FROM outbox WHERE cielovy_uzol = %s",
                 (target,),
             )
-            counts = cursor.fetchone() or {"caka": 0, "odmietnute_spolu": 0}
-            result["caka"] = int(counts["caka"])
-            result["odmietnute_spolu"] = int(counts["odmietnute_spolu"])
+            result["caka"] = int(fetch_one(cursor)["caka"])
 
     return result
 
@@ -199,10 +170,10 @@ def _sync_target(target: str, force: bool) -> dict[str, Any]:
 def sync_outbox(force: bool = False) -> dict[str, Any]:
     """Odošle čakajúce operácie všetkým uzlom.
 
-    force=True (ručné spustenie) ignoruje backoff a počká na zámok,
+    force=True (ručné spustenie) nečaká na ďalší pokus a počká na zámok,
     worker používa force=False.
     """
-    targets = {target: _sync_target(target, force) for target in PEER_IDS}
+    targets = {target: sync_target(target, force) for target in PEER_IDS}
 
     return {
         "uzol": NODE_ID,

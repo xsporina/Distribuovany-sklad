@@ -1,6 +1,7 @@
 """Endpointy na prácu s materiálmi: vytvorenie, zoznam, premenovanie,
 pohyb (príjem / výdaj) a zmazanie. Každá zmena sa zapíše aj do outboxu."""
 
+import logging
 from decimal import Decimal
 from typing import Any
 
@@ -16,6 +17,10 @@ from backend.node_sync.outbox import enqueue_material_change
 router = APIRouter()
 
 MAX_QUANTITY_KG = Decimal("999999999999.99")
+
+# Zmeny dát zapisuje do logu uzla (logger uvicornu); stavový panel
+# zobrazuje z centrálneho logu iba riadky so značkou „ZMENA:“.
+log = logging.getLogger("uvicorn.error")
 
 
 def _lock_own_material(cursor: Cursor[Any], material_id: str) -> dict[str, Any]:
@@ -60,6 +65,7 @@ def create_material(material: MaterialCreate):
 
             enqueue_material_change(cursor, created)
 
+    log.info("ZMENA: %s pridaný materiál „%s“", material_id, material.nazov)
     return created
 
 
@@ -112,6 +118,10 @@ def update_material(material_id: str, update: MaterialUpdate):
 
             enqueue_material_change(cursor, updated)
 
+    log.info(
+        "ZMENA: %s premenovaný z „%s“ na „%s“",
+        material_id, material["nazov"], update.nazov,
+    )
     return updated
 
 
@@ -176,6 +186,11 @@ def move_material(material_id: str, movement: MaterialMovement):
 
             enqueue_material_change(cursor, updated, recorded)
 
+    log.info(
+        "ZMENA: %s %s %s kg „%s“, na sklade %s kg",
+        material_id, "príjem" if movement.typ == "prijem" else "výdaj",
+        movement.mnozstvo_kg, material["nazov"], new_quantity,
+    )
     return {"material": updated, "pohyb": recorded}
 
 
@@ -190,4 +205,5 @@ def delete_material(material_id: str):
 
             enqueue_material_change(cursor, material, deleted=True)
 
+    log.info("ZMENA: %s zmazaný materiál „%s“", material_id, material["nazov"])
     return material
