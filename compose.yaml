@@ -4,7 +4,7 @@
 name: sklad-${NODE_ID:?Chýba NODE_ID v .env}
 
 # Logy všetkých kontajnerov sa posielajú (syslog cez UDP) na počítač
-# s prijímačom logov (frontend/log_receiver.py). `docker logs` funguje ďalej.
+# so stavovým panelom, ktorý ich prijíma (frontend/panel.py). `docker logs` funguje ďalej.
 x-logging: &logging
   driver: syslog
   options:

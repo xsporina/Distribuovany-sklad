@@ -7,10 +7,13 @@ Dá sa spustiť dvoma spôsobmi:
   * na uzle – kontajner „panel“ v compose.yaml; uzly hľadá v sieti
     sklad-sync podľa zoznamu NODES (http://sklad-a:8000, ...),
   * na počítači – streamlit run frontend/panel.py; adresy uzlov sú
-    vo frontend/.env (NODE_URLS).
+    vo frontend/.env (NODE_URLS). Panel tu zároveň prijíma logy uzlov.
 """
 
 import os
+import socketserver
+import threading
+from datetime import datetime
 from pathlib import Path
 
 import requests
@@ -19,7 +22,10 @@ from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).parent / ".env")
 
-if "NODE_URLS" in os.environ:
+# Na počítači sú adresy uzlov vo frontend/.env, v kontajneri nie.
+RUNS_ON_PC = "NODE_URLS" in os.environ
+
+if RUNS_ON_PC:
     NODE_URLS = [url.strip() for url in os.environ["NODE_URLS"].split(",") if url.strip()]
 else:
     NODE_URLS = [
@@ -28,10 +34,43 @@ else:
         if node.strip()
     ]
 
-# Logy zo všetkých uzlov, ktoré zbiera frontend/log_receiver.py.
+# Docker na každom uzle posiela logy kontajnerov (syslog cez UDP) na tento
+# port (LOG_ADDRESS v .env uzla); panel ich zapisuje do LOG_FILE.
+LOG_PORT = 5514
 LOG_FILE = Path(__file__).parent / "logs" / "uzly.log"
 # Značka riadkov logu so zmenou dát, ktorú urobil človek (backend/api/materials.py).
 CHANGE_MARKER = "ZMENA: "
+
+
+class SyslogHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        # Formát RFC 5424: <PRI>1 ČAS HOST KONTAJNER PID MSGID DATA SPRÁVA
+        parts = self.request[0].decode("utf-8", errors="replace").strip().split(" ", 7)
+        if len(parts) < 8:
+            return
+
+        _, timestamp, _, container, _, _, _, message = parts
+        try:
+            time = datetime.fromisoformat(timestamp).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            time = timestamp
+
+        with LOG_FILE.open("a", encoding="utf-8") as log:
+            log.write(f"{time}\t{container}\t{message}\n")
+
+
+@st.cache_resource
+def start_log_receiver():
+    """Prijímač logov uzlov – spustí sa raz so Streamlitom a beží na pozadí."""
+    LOG_FILE.parent.mkdir(exist_ok=True)
+    LOG_FILE.touch()
+    try:
+        server = socketserver.UDPServer(("0.0.0.0", LOG_PORT), SyslogHandler)
+    except OSError:
+        # Port už používa iný spustený panel – ten logy zapisuje do toho istého súboru.
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def load_logs(limit=300):
@@ -52,11 +91,13 @@ def load_logs(limit=300):
 def load_node(url):
     """Stav a obsah databázy jedného uzla, alebo None, ak uzol neodpovedá."""
     try:
-        status = requests.get(f"{url}/status", timeout=2).json()
+        response = requests.get(f"{url}/status", timeout=2)
         db = requests.get(f"{url}/db", timeout=2).json()
     except requests.RequestException:
         return None
-    return {"stav": status, "databaza": db}
+    # Uzol so zmazanou databázou sa najprv obnoví od ostatných (backend/main.py).
+    ready = response.headers.get("X-Uzol-Pripraveny") == "1"
+    return {"stav": response.json(), "databaza": db, "pripraveny": ready}
 
 
 def status_row(url, node):
@@ -68,7 +109,7 @@ def status_row(url, node):
     manifest = status["manifest"]
     return {
         "Uzol": status["uzol"],
-        "Stav": "online",
+        "Stav": "online" if node["pripraveny"] else "obnovuje sa",
         "Materiály": manifest["materialy"]["spolu"],
         "Pohyby": manifest["pohyby"]["spolu"],
         "Kontrolný súčet": manifest["kontrolny_sucet"][:12],
@@ -157,12 +198,41 @@ def edit_section():
 st.set_page_config(page_title="Stav uzlov", layout="wide")
 st.title("Distribuovaný sklad – stav uzlov")
 
-if st.button("Spustiť synchronizáciu na všetkých uzloch"):
+if RUNS_ON_PC:
+    start_log_receiver()
+
+def run_sync_everywhere():
+    """Spustí synchronizáciu na každom uzle a výsledok vypíše slovami."""
     for url in NODE_URLS:
         try:
-            requests.post(f"{url}/sync/run", timeout=30)
-        except requests.RequestException:
-            st.toast(f"{url} neodpovedá")
+            result = requests.post(f"{url}/sync/run", timeout=30).json()
+        except (requests.RequestException, ValueError):
+            st.error(f"Uzol {url} neodpovedá, synchronizáciu na ňom nebolo možné spustiť.")
+            continue
+
+        if "ciele" not in result:
+            st.error(f"Uzol {url} synchronizáciu odmietol: {result.get('detail')}")
+            continue
+
+        node = result["uzol"]
+        for target, info in result["ciele"].items():
+            if info["stav"] == "chyba":
+                error = info["chyba"] or ""
+                if error.startswith("Uzol je nedostupný"):
+                    reason = f"uzol {target} je nedostupný"
+                else:
+                    reason = f"uzol {target} zmeny odmietol"
+                st.error(
+                    f"Uzol {node} → {target}: synchronizácia zlyhala, {reason}. "
+                    f"Neodoslané zmeny zostávajú uložené na uzle {node} "
+                    "a odošlú sa po obnovení spojenia."
+                )
+            else:
+                st.success(f"Uzol {node} → {target}: všetky zmeny sú odoslané.")
+
+
+if st.button("Spustiť synchronizáciu na všetkých uzloch"):
+    run_sync_everywhere()
 
 edit_section()
 
