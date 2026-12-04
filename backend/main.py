@@ -5,6 +5,8 @@ Obnova beží na pozadí, API je dostupné hneď (ostatné uzly sa ho môžu pý
 aj keď sa samy obnovujú). Kým obnova neskončí, uzol neprijíma žiadne zmeny –
 od používateľa ani od ostatných uzlov (tie ich zopakujú neskôr). Či je uzol
 pripravený, posiela v hlavičke X-Uzol-Pripraveny každej odpovede.
+
+Zmeny od iného uzla prijme iba pri rovnakej verzii programu (X-Verzia-Programu).
 """
 
 import json
@@ -22,7 +24,7 @@ from psycopg.rows import dict_row
 
 from backend.api import materials, status, sync
 from backend.api.access import restrict_by_network
-from backend.config import NODE_ID, PEER_IDS, peer_url
+from backend.config import APP_VERSION, NODE_ID, PEER_IDS, VERSION_HEADER, peer_url
 from backend.db.connection import get_connection
 from backend.node_sync.outbox import enqueue_material_change
 
@@ -36,9 +38,17 @@ READY = threading.Event()
 
 
 def download_peer_data(peer):
-    """(je uzol pripravený, obsah jeho databázy) cez GET /db, alebo None, ak neodpovedá."""
+    """(je uzol pripravený, obsah jeho databázy) cez GET /db, alebo None,
+    ak neodpovedá alebo beží na inej verzii programu."""
     try:
         with urlopen(f"{peer_url(peer)}/db", timeout=5) as response:
+            version = response.headers.get(VERSION_HEADER)
+            if version != APP_VERSION:
+                log.warning(
+                    "Obnova: uzol %s beží na inej verzii programu (%s, tento uzol %s)",
+                    peer, version, APP_VERSION,
+                )
+                return None
             ready = response.headers.get(READY_HEADER) == "1"
             return ready, json.load(response, parse_float=Decimal)
     except (OSError, ValueError):
@@ -190,12 +200,35 @@ async def block_until_restored(request, call_next):
     return response
 
 
+async def check_program_version(request, call_next):
+    """Zmeny od iného uzla prijme iba pri rovnakej verzii programu – inak by
+    uzly s rôznym kódom mohli rovnaké dáta spracovať rôzne. Odmietnutá zmena
+    ostane v outboxe odosielateľa a prejde, keď budú uzly na rovnakej verzii."""
+    version = request.headers.get(VERSION_HEADER)
+    if request.url.path == "/sync/materials" and version != APP_VERSION:
+        response = JSONResponse(
+            status_code=409,
+            content={
+                "detail": (
+                    f"Uzol {NODE_ID} beží na inej verzii programu ({APP_VERSION}) "
+                    f"ako odosielateľ ({version or 'neznáma'})."
+                )
+            },
+        )
+    else:
+        response = await call_next(request)
+    response.headers[VERSION_HEADER] = APP_VERSION
+    return response
+
+
 with open(SCHEMA_FILE, encoding="utf-8-sig") as sql_file:
     with get_connection() as connection:
         connection.execute(cast(LiteralString, sql_file.read()))
 
 app = FastAPI(title="Distribuovaný sklad")
-# Posledný pridaný middleware beží ako prvý: najprv kontrola siete, potom obnova.
+# Posledný pridaný middleware beží ako prvý:
+# kontrola siete, potom obnova, potom verzia programu.
+app.middleware("http")(check_program_version)
 app.middleware("http")(block_until_restored)
 app.middleware("http")(restrict_by_network)
 

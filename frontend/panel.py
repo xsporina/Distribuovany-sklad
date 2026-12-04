@@ -95,9 +95,14 @@ def load_node(url):
         db = requests.get(f"{url}/db", timeout=2).json()
     except requests.RequestException:
         return None
-    # Uzol so zmazanou databázou sa najprv obnoví od ostatných (backend/main.py).
-    ready = response.headers.get("X-Uzol-Pripraveny") == "1"
-    return {"stav": response.json(), "databaza": db, "pripraveny": ready}
+    return {
+        "stav": response.json(),
+        "databaza": db,
+        # Uzol so zmazanou databázou sa najprv obnoví od ostatných (backend/main.py).
+        "pripraveny": response.headers.get("X-Uzol-Pripraveny") == "1",
+        # Kontrolný súčet kódu uzla (backend/config.py).
+        "verzia": response.headers.get("X-Verzia-Programu"),
+    }
 
 
 def status_row(url, node):
@@ -110,6 +115,7 @@ def status_row(url, node):
     return {
         "Uzol": status["uzol"],
         "Stav": "online" if node["pripraveny"] else "obnovuje sa",
+        "Verzia programu": node["verzia"],
         "Materiály": manifest["materialy"]["spolu"],
         "Pohyby": manifest["pohyby"]["spolu"],
         "Kontrolný súčet": manifest["kontrolny_sucet"][:12],
@@ -201,6 +207,7 @@ st.title("Distribuovaný sklad – stav uzlov")
 if RUNS_ON_PC:
     start_log_receiver()
 
+
 def run_sync_everywhere():
     """Spustí synchronizáciu na každom uzle a výsledok vypíše slovami."""
     for url in NODE_URLS:
@@ -220,6 +227,8 @@ def run_sync_everywhere():
                 error = info["chyba"] or ""
                 if error.startswith("Uzol je nedostupný"):
                     reason = f"uzol {target} je nedostupný"
+                elif "inej verzii programu" in error:
+                    reason = f"uzol {target} beží na inej verzii programu"
                 else:
                     reason = f"uzol {target} zmeny odmietol"
                 st.error(
@@ -242,11 +251,17 @@ def panel():
     nodes = [load_node(url) for url in NODE_URLS]
     online = [node for node in nodes if node is not None]
     checksums = {node["stav"]["manifest"]["kontrolny_sucet"] for node in online}
+    versions = {node["verzia"] for node in online}
 
     st.write(
         ("Všetky uzly odpovedajú. " if len(online) == len(nodes) else "Niektoré uzly neodpovedajú. ")
         + ("Dáta sú zhodné." if len(checksums) == 1 else "Dáta sa líšia.")
     )
+    if len(versions) > 1:
+        st.error(
+            "Uzly bežia na rôznych verziách programu – synchronizácia medzi nimi "
+            "neprebieha, kým ich neaktualizujete na rovnakú verziu."
+        )
 
     st.subheader("Stav uzlov")
     st.dataframe([status_row(url, node) for url, node in zip(NODE_URLS, nodes)], hide_index=True)

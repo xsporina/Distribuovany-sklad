@@ -20,7 +20,7 @@ from urllib.request import Request, urlopen
 
 from psycopg.rows import dict_row
 
-from backend.config import NODE_ID, PEER_IDS, peer_url
+from backend.config import APP_VERSION, NODE_ID, PEER_IDS, VERSION_HEADER, peer_url
 from backend.db.connection import fetch_one, get_connection
 
 BATCH_SIZE = 50
@@ -46,7 +46,7 @@ def _send(base_url: str, body: dict[str, Any]) -> None:
     request = Request(
         url=base_url.rstrip("/") + "/sync/materials",
         data=json.dumps(body).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", VERSION_HEADER: APP_VERSION},
         method="POST",
     )
 

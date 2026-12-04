@@ -5,8 +5,29 @@ Adresy ostatných uzlov sa odvodia z ich ID: uzol B je v sieti sklad-sync
 dostupný ako http://sklad-b:8000 (alias nastavuje compose.yaml).
 """
 
+import hashlib
 import os
 from ipaddress import ip_network
+from pathlib import Path
+
+
+def _program_version() -> str:
+    """Kontrolný súčet kódu uzla (všetky .py a .sql v backend/).
+    Rovnaký kód = rovnaká verzia; každá zmena kódu = iná verzia."""
+    root = Path(__file__).parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and path.suffix in (".py", ".sql"):
+            digest.update(path.relative_to(root).as_posix().encode())
+            # Konce riadkov podľa systému (Windows / Linux) verziu nemenia.
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
+    return digest.hexdigest()[:12]
+
+
+# Uzly si synchronizáciu vymieňajú iba pri rovnakej verzii programu
+# (hlavička VERSION_HEADER – posiela ju sender.py, kontroluje main.py).
+APP_VERSION = _program_version()
+VERSION_HEADER = "X-Verzia-Programu"
 
 NODE_ID = os.environ["NODE_ID"]
 NODES = [node.strip() for node in os.environ["NODES"].split(",") if node.strip()]
