@@ -3,8 +3,8 @@
 Pre každý ostatný uzol bežia dve samostatné vlákna, takže odpojený uzol
 (čakanie na timeout) nezdrží kontrolu ani odosielanie na ostatné uzly:
   * kontrola spojenia – každé PEER_CHECK_SECONDS sekundy,
-  * odosielanie outboxu – nové operácie hneď, po chybe znovu
-    o RETRY_SECONDS sekúnd (backend/node_sync/sender.py).
+  * odosielanie outboxu – iba keď je synchronizácia zapnutá; nové operácie
+    hneď, po chybe znovu o RETRY_SECONDS sekúnd (backend/node_sync/sender.py).
 """
 
 import logging
@@ -71,9 +71,18 @@ def check_peer(peer: str) -> None:
         )
 
 
+def sync_enabled() -> bool:
+    """Či je synchronizácia zapnutá (prepínač v stavovom paneli)."""
+    with get_connection() as connection:
+        row = connection.execute("SELECT zapnuta FROM synchronizacia WHERE id = 1").fetchone()
+    return bool(row and row[0])
+
+
 def send_to_peer(peer: str) -> float | None:
     """Odošle outbox uzlu; vráti, o koľko sekúnd je ďalší pokus po chybe."""
-    info = sync_target(peer, force=False)
+    if not sync_enabled():
+        return None
+    info = sync_target(peer)
     if info["odoslane"]:
         logging.info("-> %s: odoslané %s, čaká %s", peer, info["odoslane"], info["caka"])
     if info["stav"] == "chyba":

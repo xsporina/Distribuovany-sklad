@@ -1,8 +1,9 @@
 """Odosielanie operácií z outboxu ostatným uzlom.
 
-Každý cieľový uzol sa spracúva samostatne:
-  * advisory lock zabráni tomu, aby worker a ručné spustenie
-    (/sync/run) posielali na ten istý uzol súčasne,
+Odosiela worker (backend/node_sync/worker.py), iba keď je synchronizácia
+zapnutá. Každý cieľový uzol sa spracúva samostatne:
+  * advisory lock zabráni tomu, aby na ten istý uzol posielali dva
+    procesy súčasne,
   * prvá chyba (uzol nedostupný, odmietnutie, timeout) zastaví odosielanie
     na daný uzol, takže chybný uzol nebrzdí ostatné,
   * po chybe sa odosielanie na daný uzol zopakuje RETRY_SECONDS sekúnd
@@ -20,15 +21,12 @@ from urllib.request import Request, urlopen
 
 from psycopg.rows import dict_row
 
-from backend.config import APP_VERSION, NODE_ID, PEER_IDS, VERSION_HEADER, peer_url
+from backend.config import APP_VERSION, NODE_ID, VERSION_HEADER, peer_url
 from backend.db.connection import fetch_one, get_connection
 
 BATCH_SIZE = 50
 REQUEST_TIMEOUT_SECONDS = 5
 RETRY_SECONDS = 5
-
-# Stavy cieľa, pri ktorých synchronizácia nezlyhala.
-_OK_STATES = {"ok", "caka_na_pokus", "obsadeny"}
 
 
 class SendError(Exception):
@@ -69,28 +67,19 @@ def _send(base_url: str, body: dict[str, Any]) -> None:
         raise SendError("Neplatné potvrdenie prijatia.")
 
 
-def sync_target(target: str, force: bool) -> dict[str, Any]:
+def sync_target(target: str) -> dict[str, Any]:
     """Odošle čakajúce operácie jednému uzlu."""
     base_url = peer_url(target)
     result: dict[str, Any] = {"stav": "ok", "odoslane": 0, "chyba": None}
 
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            lock_key = f"outbox:{target}"
-
-            if force:
-                # Ručné spustenie počká, kým worker dokončí svoj pokus.
-                cursor.execute(
-                    "SELECT pg_advisory_xact_lock(hashtext(%s))", (lock_key,)
-                )
-                locked = True
-            else:
-                cursor.execute(
-                    "SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS locked",
-                    (lock_key,),
-                )
-                row = cursor.fetchone()
-                locked = bool(row and row["locked"])
+            cursor.execute(
+                "SELECT pg_try_advisory_xact_lock(hashtext(%s)) AS locked",
+                (f"outbox:{target}",),
+            )
+            row = cursor.fetchone()
+            locked = bool(row and row["locked"])
 
             if not locked:
                 result["stav"] = "obsadeny"
@@ -112,7 +101,7 @@ def sync_target(target: str, force: bool) -> dict[str, Any]:
                 )
                 items = cursor.fetchall()
 
-                if items and not force and not items[0]["due"]:
+                if items and not items[0]["due"]:
                     result["stav"] = "caka_na_pokus"
                     result["dalsi_pokus_o_s"] = float(items[0]["wait"])
                     items = []
@@ -165,18 +154,3 @@ def sync_target(target: str, force: bool) -> dict[str, Any]:
             result["caka"] = int(fetch_one(cursor)["caka"])
 
     return result
-
-
-def sync_outbox(force: bool = False) -> dict[str, Any]:
-    """Odošle čakajúce operácie všetkým uzlom.
-
-    force=True (ručné spustenie) nečaká na ďalší pokus a počká na zámok,
-    worker používa force=False.
-    """
-    targets = {target: sync_target(target, force) for target in PEER_IDS}
-
-    return {
-        "uzol": NODE_ID,
-        "ok": all(info["stav"] in _OK_STATES for info in targets.values()),
-        "ciele": targets,
-    }

@@ -99,6 +99,9 @@ def build_status() -> dict[str, Any]:
             cursor.execute("SELECT * FROM dostupnost_uzlov")
             reachability_rows = {row["uzol"]: row for row in cursor.fetchall()}
 
+            cursor.execute("SELECT zapnuta FROM synchronizacia WHERE id = 1")
+            sync_row = cursor.fetchone()
+
     peers: dict[str, Any] = {}
     for peer in PEER_IDS:
         row = reachability_rows.get(peer)
@@ -123,6 +126,7 @@ def build_status() -> dict[str, Any]:
     return {
         "uzol": NODE_ID,
         "databaza": "ok",
+        "synchronizacia_zapnuta": bool(sync_row and sync_row["zapnuta"]),
         "worker_posledny_beh_pred_s": (
             round(float(worker["age"]), 1) if worker is not None else None
         ),

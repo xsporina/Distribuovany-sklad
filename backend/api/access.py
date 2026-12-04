@@ -3,7 +3,7 @@
 Zo synchronizačnej siete uzlov (SYNC_NETWORK) iba:
   POST /sync/materials  – príjem zmien od ostatných uzlov
   GET  /status, GET /db – čítanie pre stavový panel
-  POST /sync/run        – tlačidlo synchronizácie v paneli
+  PUT  /sync/stav       – prepínač synchronizácie v paneli
 Z lokálnej siete budovy (LOCAL_NETWORK) všetko okrem /sync/materials.
 Z 127.0.0.1 všetko (healthcheck kontajnera).
 Všetko ostatné uzol odmietne s chybou 403.
@@ -20,7 +20,7 @@ ALLOWED_FROM_SYNC_NETWORK = {
     ("POST", "/sync/materials"),
     ("GET", "/status"),
     ("GET", "/db"),
-    ("POST", "/sync/run"),
+    ("PUT", "/sync/stav"),
 }
 
 

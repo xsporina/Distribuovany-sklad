@@ -59,5 +59,13 @@ CREATE TABLE IF NOT EXISTS dostupnost_uzlov (
     chyba TEXT
 );
 
+-- Zapnutie synchronizácie (prepínač v stavovom paneli). Kým je vypnutá,
+-- worker nič neodosiela a zmeny čakajú v outboxe. Nový uzol začína s vypnutou.
+CREATE TABLE IF NOT EXISTS synchronizacia (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    zapnuta BOOLEAN NOT NULL
+);
+INSERT INTO synchronizacia (id, zapnuta) VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
+
 CREATE INDEX IF NOT EXISTS outbox_poradie_idx
     ON outbox (cielovy_uzol, poradie);

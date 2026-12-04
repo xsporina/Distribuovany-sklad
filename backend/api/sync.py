@@ -1,16 +1,14 @@
 """Endpointy synchronizácie:
   POST /sync/materials – príjem zmeny od iného uzla,
-  POST /sync/run       – ručné odoslanie outboxu na ostatné uzly."""
+  PUT  /sync/stav      – zapnutie / vypnutie synchronizácie (prepínač v paneli)."""
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
-from backend.api.schemas import SyncOperation
+from backend.api.schemas import SyncOperation, SyncToggle
 from backend.config import NODE_ID
 from backend.db.connection import fetch_one, get_connection
 from backend.node_sync.payload import checksum, material_payload, movement_payload
-from backend.node_sync.sender import sync_outbox
 
 router = APIRouter()
 
@@ -179,13 +177,13 @@ def receive_sync(operation: SyncOperation):
     }
 
 
-@router.post("/sync/run")
-def run_sync():
-    """Ručne spustí odoslanie outboxu na všetky uzly."""
-    result = sync_outbox(force=True)
-    # Ak niektorý uzol nie je dostupný, synchronizácia bezpečne zlyhá:
-    # operácie zostanú v outboxe a odošlú sa po obnovení spojenia.
-    return JSONResponse(
-        status_code=200 if result["ok"] else 503,
-        content=result,
-    )
+@router.put("/sync/stav")
+def set_sync(toggle: SyncToggle):
+    """Zapne alebo vypne synchronizáciu tohto uzla. Kým je vypnutá, worker
+    nič neodosiela a zmeny čakajú v outboxe; príjem zmien funguje ďalej."""
+    with get_connection() as connection:
+        connection.execute(
+            "UPDATE synchronizacia SET zapnuta = %s WHERE id = 1",
+            (toggle.zapnuta,),
+        )
+    return {"uzol": NODE_ID, "zapnuta": toggle.zapnuta}

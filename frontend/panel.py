@@ -115,6 +115,7 @@ def status_row(url, node):
     return {
         "Uzol": status["uzol"],
         "Stav": "online" if node["pripraveny"] else "obnovuje sa",
+        "Synchronizácia": "zapnutá" if status["synchronizacia_zapnuta"] else "vypnutá",
         "Verzia programu": node["verzia"],
         "Materiály": manifest["materialy"]["spolu"],
         "Pohyby": manifest["pohyby"]["spolu"],
@@ -208,23 +209,70 @@ if RUNS_ON_PC:
     start_log_receiver()
 
 
-def run_sync_everywhere():
-    """Spustí synchronizáciu na každom uzle a výsledok vypíše slovami."""
+def load_sync_states():
+    """Stav synchronizácie na uzloch, ktoré odpovedajú: {url: zapnutá}."""
+    states = {}
     for url in NODE_URLS:
         try:
-            result = requests.post(f"{url}/sync/run", timeout=30).json()
-        except (requests.RequestException, ValueError):
-            st.error(f"Uzol {url} neodpovedá, synchronizáciu na ňom nebolo možné spustiť.")
-            continue
+            states[url] = requests.get(f"{url}/status", timeout=2).json()["synchronizacia_zapnuta"]
+        except (requests.RequestException, ValueError, KeyError):
+            pass
+    return states
 
-        if "ciele" not in result:
-            st.error(f"Uzol {url} synchronizáciu odmietol: {result.get('detail')}")
-            continue
 
-        node = result["uzol"]
-        for target, info in result["ciele"].items():
-            if info["stav"] == "chyba":
-                error = info["chyba"] or ""
+def set_sync(enabled):
+    """Zapne alebo vypne synchronizáciu na všetkých uzloch."""
+    failed = []
+    for url in NODE_URLS:
+        try:
+            ok = requests.put(f"{url}/sync/stav", json={"zapnuta": enabled}, timeout=5).ok
+        except requests.RequestException:
+            ok = False
+        if not ok:
+            failed.append(url)
+    if failed:
+        st.session_state["vysledok"] = (
+            f"Synchronizáciu sa nepodarilo {'zapnúť' if enabled else 'vypnúť'} "
+            f"na uzloch: {', '.join(failed)}."
+        )
+
+
+def sync_section():
+    """Prepínač synchronizácie – platí pre všetky uzly naraz."""
+    states = load_sync_states()
+    sync_on = bool(states) and all(states.values())
+    st.toggle(
+        "Synchronizácia",
+        value=sync_on,
+        key=f"synchronizacia_{sync_on}",
+        on_change=set_sync,
+        args=(not sync_on,),
+    )
+    if len(set(states.values())) > 1:
+        enabled_on = [url for url, enabled in states.items() if enabled]
+        st.warning(f"Synchronizácia je zapnutá iba na uzloch: {', '.join(enabled_on)}.")
+
+
+sync_section()
+edit_section()
+
+
+def sync_messages(online):
+    """Stav synchronizácie medzi uzlami slovami – iba dvojice s neodoslanými zmenami."""
+    messages = 0
+    for node in online:
+        status = node["stav"]
+        source = status["uzol"]
+        for target, outbox in status["outbox"].items():
+            if outbox["caka"] == 0:
+                continue
+            if not status["synchronizacia_zapnuta"]:
+                st.info(
+                    f"{source} → {target}: synchronizácia je vypnutá, "
+                    f"neodoslané zmeny čakajú na uzle {source}."
+                )
+            elif outbox["posledna_chyba"]:
+                error = outbox["posledna_chyba"]
                 if error.startswith("Uzol je nedostupný"):
                     reason = f"uzol {target} je nedostupný"
                 elif "inej verzii programu" in error:
@@ -232,18 +280,15 @@ def run_sync_everywhere():
                 else:
                     reason = f"uzol {target} zmeny odmietol"
                 st.error(
-                    f"Uzol {node} → {target}: synchronizácia zlyhala, {reason}. "
-                    f"Neodoslané zmeny zostávajú uložené na uzle {node} "
+                    f"{source} → {target}: synchronizácia zlyháva, {reason}. "
+                    f"Neodoslané zmeny zostávajú uložené na uzle {source} "
                     "a odošlú sa po obnovení spojenia."
                 )
             else:
-                st.success(f"Uzol {node} → {target}: všetky zmeny sú odoslané.")
-
-
-if st.button("Spustiť synchronizáciu na všetkých uzloch"):
-    run_sync_everywhere()
-
-edit_section()
+                st.info(f"{source} → {target}: zmeny sa odosielajú.")
+            messages += 1
+    if messages == 0:
+        st.success("Všetky zmeny sú odoslané.")
 
 
 @st.fragment(run_every=3)
@@ -265,6 +310,9 @@ def panel():
 
     st.subheader("Stav uzlov")
     st.dataframe([status_row(url, node) for url, node in zip(NODE_URLS, nodes)], hide_index=True)
+
+    st.subheader("Synchronizácia")
+    sync_messages(online)
 
     # Obsah databáz – uzly vedľa seba, aby sa dali porovnať.
     for table, title in [("materialy", "Materiály"), ("pohyby", "Pohyby"), ("outbox", "Outbox")]:

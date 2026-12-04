@@ -86,7 +86,7 @@ services:
       retries: 3
 
   # Stavový panel (Streamlit) – zobrazuje všetky uzly, pýta sa ich
-  # cez sieť sklad-sync (iba GET /status, GET /db a POST /sync/run).
+  # cez sieť sklad-sync (iba GET /status, GET /db a PUT /sync/stav).
   # Predvolene sa nespúšťa; zapne sa: docker compose --profile panel up -d
   panel:
     build: .

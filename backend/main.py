@@ -183,8 +183,13 @@ def restore_in_background():
 
 
 async def block_until_restored(request, call_next):
-    """Kým sa uzol obnovuje, odmietne všetky zmeny (čítanie povolí)."""
-    if not READY.is_set() and request.method != "GET":
+    """Kým sa uzol obnovuje, odmietne všetky zmeny dát (čítanie a prepínač
+    synchronizácie povolí)."""
+    if (
+        not READY.is_set()
+        and request.method != "GET"
+        and request.url.path != "/sync/stav"
+    ):
         response = JSONResponse(
             status_code=503,
             content={

@@ -55,6 +55,10 @@ class SyncPayload(BaseModel):
     zmazanie: bool = False
 
 
+class SyncToggle(BaseModel):
+    zapnuta: bool
+
+
 class SyncOperation(BaseModel):
     operacia_id: UUID
     zdrojovy_uzol: str = Field(min_length=1)
