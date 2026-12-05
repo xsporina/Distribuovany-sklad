@@ -98,8 +98,6 @@ def load_node(url):
     return {
         "stav": response.json(),
         "databaza": db,
-        # Uzol so zmazanou databázou sa najprv obnoví od ostatných (backend/main.py).
-        "pripraveny": response.headers.get("X-Uzol-Pripraveny") == "1",
         # Kontrolný súčet kódu uzla (backend/config.py).
         "verzia": response.headers.get("X-Verzia-Programu"),
     }
@@ -114,7 +112,7 @@ def status_row(url, node):
     manifest = status["manifest"]
     return {
         "Uzol": status["uzol"],
-        "Stav": "online" if node["pripraveny"] else "obnovuje sa",
+        "Stav": "online" if status["naplneny"] else "čaká na naplnenie",
         "Synchronizácia": "zapnutá" if status["synchronizacia_zapnuta"] else "vypnutá",
         "Verzia programu": node["verzia"],
         "Materiály": manifest["materialy"]["spolu"],
@@ -263,6 +261,18 @@ def sync_messages(online):
     for node in online:
         status = node["stav"]
         source = status["uzol"]
+        if not status["naplneny"]:
+            if status["synchronizacia_zapnuta"]:
+                st.info(
+                    f"Uzol {source} je nový a napĺňa sa dátami od ostatných uzlov "
+                    "(čaká, kým odpovedia všetky)."
+                )
+            else:
+                st.info(
+                    f"Uzol {source} je nový – naplní sa dátami od ostatných uzlov "
+                    "po zapnutí synchronizácie. Dovtedy doň nemožno zapisovať."
+                )
+            messages += 1
         for target, outbox in status["outbox"].items():
             if outbox["caka"] == 0:
                 continue

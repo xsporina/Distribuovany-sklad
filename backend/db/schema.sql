@@ -59,13 +59,20 @@ CREATE TABLE IF NOT EXISTS dostupnost_uzlov (
     chyba TEXT
 );
 
--- Zapnutie synchronizácie (prepínač v stavovom paneli). Kým je vypnutá,
--- worker nič neodosiela a zmeny čakajú v outboxe. Nový uzol začína s vypnutou.
-CREATE TABLE IF NOT EXISTS synchronizacia (
+-- Stav uzla (jeden riadok):
+--   synchronizacia_zapnuta – prepínač v stavovom paneli; kým je vypnutá,
+--     worker nič neodosiela ani nenapĺňa uzol a zmeny čakajú v outboxe,
+--   naplneny – nový uzol (nová databáza) sa po zapnutí synchronizácie najprv
+--     naplní dátami od ostatných uzlov (backend/node_sync/worker.py);
+--     dovtedy neprijme žiadnu zmenu dát (backend/main.py).
+CREATE TABLE IF NOT EXISTS stav_uzla (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    zapnuta BOOLEAN NOT NULL
+    synchronizacia_zapnuta BOOLEAN NOT NULL,
+    naplneny BOOLEAN NOT NULL
 );
-INSERT INTO synchronizacia (id, zapnuta) VALUES (1, FALSE) ON CONFLICT (id) DO NOTHING;
+INSERT INTO stav_uzla (id, synchronizacia_zapnuta, naplneny)
+VALUES (1, FALSE, FALSE)
+ON CONFLICT (id) DO NOTHING;
 
 CREATE INDEX IF NOT EXISTS outbox_poradie_idx
     ON outbox (cielovy_uzol, poradie);

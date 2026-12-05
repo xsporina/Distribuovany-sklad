@@ -180,10 +180,11 @@ def receive_sync(operation: SyncOperation):
 @router.put("/sync/stav")
 def set_sync(toggle: SyncToggle):
     """Zapne alebo vypne synchronizáciu tohto uzla. Kým je vypnutá, worker
-    nič neodosiela a zmeny čakajú v outboxe; príjem zmien funguje ďalej."""
+    nič neodosiela ani nenapĺňa nový uzol a zmeny čakajú v outboxe;
+    príjem zmien funguje ďalej."""
     with get_connection() as connection:
         connection.execute(
-            "UPDATE synchronizacia SET zapnuta = %s WHERE id = 1",
+            "UPDATE stav_uzla SET synchronizacia_zapnuta = %s WHERE id = 1",
             (toggle.zapnuta,),
         )
     return {"uzol": NODE_ID, "zapnuta": toggle.zapnuta}

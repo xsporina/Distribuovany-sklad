@@ -10,11 +10,12 @@ from typing import Any
 
 import psycopg
 from fastapi import APIRouter, HTTPException
+from psycopg import IsolationLevel
 from psycopg import Cursor
 from psycopg.rows import dict_row
 
 from backend.config import NODE_ID, PEER_IDS
-from backend.db.connection import get_connection
+from backend.db.connection import fetch_one, get_connection
 from backend.node_sync.payload import checksum, material_payload, movement_payload
 
 router = APIRouter()
@@ -99,8 +100,8 @@ def build_status() -> dict[str, Any]:
             cursor.execute("SELECT * FROM dostupnost_uzlov")
             reachability_rows = {row["uzol"]: row for row in cursor.fetchall()}
 
-            cursor.execute("SELECT zapnuta FROM synchronizacia WHERE id = 1")
-            sync_row = cursor.fetchone()
+            cursor.execute("SELECT * FROM stav_uzla WHERE id = 1")
+            node_state = fetch_one(cursor)
 
     peers: dict[str, Any] = {}
     for peer in PEER_IDS:
@@ -126,7 +127,9 @@ def build_status() -> dict[str, Any]:
     return {
         "uzol": NODE_ID,
         "databaza": "ok",
-        "synchronizacia_zapnuta": bool(sync_row and sync_row["zapnuta"]),
+        "synchronizacia_zapnuta": node_state["synchronizacia_zapnuta"],
+        # Nový uzol je nenaplnený, kým ho worker nenaplní od ostatných uzlov.
+        "naplneny": node_state["naplneny"],
         "worker_posledny_beh_pred_s": (
             round(float(worker["age"]), 1) if worker is not None else None
         ),
@@ -161,9 +164,15 @@ def get_status():
 
 @router.get("/db")
 def get_database_content():
-    """Obsah databázy uzla – pre stavový panel."""
+    """Obsah databázy uzla – pre stavový panel a naplnenie nového uzla
+    (backend/node_sync/worker.py, fill_node)."""
     with get_connection() as connection:
+        # Všetky dotazy vidia databázu z toho istého okamihu.
+        connection.isolation_level = IsolationLevel.REPEATABLE_READ
         with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute("SELECT naplneny FROM stav_uzla WHERE id = 1")
+            filled = fetch_one(cursor)["naplneny"]
+
             cursor.execute(
                 """
                 SELECT id, sklad_id, nazov, mnozstvo_kg, verzia, upravene
@@ -194,6 +203,7 @@ def get_database_content():
 
     return {
         "uzol": NODE_ID,
+        "naplneny": filled,
         "materialy": materials,
         "pohyby": movements,
         "outbox": outbox,
