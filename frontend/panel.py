@@ -207,51 +207,40 @@ if RUNS_ON_PC:
     start_log_receiver()
 
 
-def load_sync_states():
-    """Stav synchronizácie na uzloch, ktoré odpovedajú: {url: zapnutá}."""
-    states = {}
-    for url in NODE_URLS:
-        try:
-            states[url] = requests.get(f"{url}/status", timeout=2).json()["synchronizacia_zapnuta"]
-        except (requests.RequestException, ValueError, KeyError):
-            pass
-    return states
-
-
-def set_sync(enabled):
-    """Zapne alebo vypne synchronizáciu na všetkých uzloch."""
-    failed = []
-    for url in NODE_URLS:
-        try:
-            ok = requests.put(f"{url}/sync/stav", json={"zapnuta": enabled}, timeout=5).ok
-        except requests.RequestException:
-            ok = False
-        if not ok:
-            failed.append(url)
-    if failed:
-        st.session_state["vysledok"] = (
-            f"Synchronizáciu sa nepodarilo {'zapnúť' if enabled else 'vypnúť'} "
-            f"na uzloch: {', '.join(failed)}."
+def set_sync(url, node, enabled):
+    """Zapne alebo vypne synchronizáciu jedného uzla."""
+    try:
+        ok = requests.put(f"{url}/sync/stav", json={"zapnuta": enabled}, timeout=5).ok
+    except requests.RequestException:
+        ok = False
+    if not ok:
+        st.session_state["sync_chyba"] = (
+            f"Synchronizáciu uzla {node} sa nepodarilo {'zapnúť' if enabled else 'vypnúť'}."
         )
 
 
-def sync_section():
-    """Prepínač synchronizácie – platí pre všetky uzly naraz."""
-    states = load_sync_states()
-    sync_on = bool(states) and all(states.values())
-    st.toggle(
-        "Synchronizácia",
-        value=sync_on,
-        key=f"synchronizacia_{sync_on}",
-        on_change=set_sync,
-        args=(not sync_on,),
-    )
-    if len(set(states.values())) > 1:
-        enabled_on = [url for url, enabled in states.items() if enabled]
-        st.warning(f"Synchronizácia je zapnutá iba na uzloch: {', '.join(enabled_on)}.")
+def sync_toggles(nodes):
+    """Prepínač synchronizácie pre každý uzol zvlášť."""
+    if "sync_chyba" in st.session_state:
+        st.error(st.session_state.pop("sync_chyba"))
+
+    for column, url, node in zip(st.columns(len(nodes)), NODE_URLS, nodes):
+        with column:
+            if node is None:
+                st.toggle("Synchronizácia", value=False, disabled=True, key=f"sync_{url}_nedostupny")
+                st.caption(f"{url} neodpovedá")
+                continue
+            node_id = node["stav"]["uzol"]
+            enabled = node["stav"]["synchronizacia_zapnuta"]
+            st.toggle(
+                f"Synchronizácia uzla {node_id}",
+                value=enabled,
+                key=f"sync_{url}_{enabled}",
+                on_change=set_sync,
+                args=(url, node_id, not enabled),
+            )
 
 
-sync_section()
 edit_section()
 
 
@@ -322,6 +311,7 @@ def panel():
     st.dataframe([status_row(url, node) for url, node in zip(NODE_URLS, nodes)], hide_index=True)
 
     st.subheader("Synchronizácia")
+    sync_toggles(nodes)
     sync_messages(online)
 
     # Obsah databáz – uzly vedľa seba, aby sa dali porovnať.
