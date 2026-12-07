@@ -17,7 +17,7 @@ services:
     build: .
     image: sklad-app
     ports:
-      - "${APP_BIND:?Chýba APP_BIND v .env}:${APP_PORT:?Chýba APP_PORT v .env}:8000"
+      - "8000:8000"
     networks:
       # Prevádzka z portu uzla ide cez sieť uzla, nie cez sklad-sync –
       # inak by požiadavky z lokálnej siete vyzerali ako zo swarm siete.
@@ -95,7 +95,7 @@ services:
               "--server.port", "8501", "--browser.gatherUsageStats", "false"]
     profiles: ["panel"]
     ports:
-      - "${APP_BIND:?Chýba APP_BIND v .env}:${PANEL_PORT:?Chýba PANEL_PORT v .env}:8501"
+      - "8501:8501"
     environment:
       NODES: ${NODES:-A,B,C}
     networks:
