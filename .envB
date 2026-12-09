@@ -9,7 +9,7 @@ POSTGRES_DB=sklad
 POSTGRES_USER=sklad
 POSTGRES_PASSWORD=heslo123
 
-# swarm, adresa servera v sieti medzi budovami
+# swarm, adresa servera v sieti
 # (A 192.168.50.11, B 192.168.50.12, C 192.168.50.13)
 SWARM_ADDR=192.168.50.12
 # na prvom uzle prázdne (deploy.sh ich vypíše), na ostatných vyplniť

@@ -7,7 +7,8 @@ services:
     image: sklad-app
     ports:
       - "8000:8000"
-      # stavový panel, beží v tomto kontajneri (start.sh)
+      # port stavového panelu (službu panel nižšie): panel zdieľa sieť tohto kontajnera,
+      # preto sa port publikuje tu
       - "8501:8501"
     networks:
       default:
@@ -36,6 +37,26 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  panel:
+    build: .
+    image: sklad-app
+    command: ["streamlit", "run", "frontend/panel.py", "--server.headless", "true",
+              "--server.port", "8501", "--browser.gatherUsageStats", "false"]
+    # rovnaká sieť ako app: panel volá API na 127.0.0.1:8000 a ostatné uzly cez sieť sklad-sync
+    network_mode: "service:app"
+    environment: *app_environment
+    depends_on:
+      app:
+        condition: service_healthy
+        restart: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
 
   db:
     image: postgres:17

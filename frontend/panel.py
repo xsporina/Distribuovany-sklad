@@ -1,6 +1,6 @@
 """Stavový panel (Streamlit).
 
-Beží na každom uzle v tom istom kontajneri ako API a spúšťa sa automaticky spolu s ním (start.sh).
+Beží na každom uzle ako samostatná služba `panel` (compose.yaml) so sieťou zdieľanou s API.
 Dáta sa dajú meniť iba v databáze tohto uzla (cez API na 127.0.0.1:8000).
 Stav a databázy ostatných uzlov panel iba zobrazuje, každé 3 sekundy. Ak neodpovedajú,
 panel funguje ďalej a ukazuje iba tento uzol.

@@ -2,7 +2,7 @@
 
 Zo SYNC_NETWORK iba: POST /sync/materials, GET /status, GET /db
 Z LOCAL_NETWORK všetko okrem /sync/materials
-Z 127.0.0.1 všetko (healthcheck)
+Z 127.0.0.1 všetko (healthcheck a stavový panel, ktorý zdieľa sieť s API)
 Inak chyba 403.
 """
 

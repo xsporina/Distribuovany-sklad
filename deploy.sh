@@ -41,7 +41,7 @@ echo "== 4/4 Spustenie uzla $NODE_ID"
 docker compose up -d --build --wait
 docker compose ps
 echo
-echo "Stavový panel uzla $NODE_ID beží na porte 8501 (spúšťa sa automaticky s uzlom)."
+echo "Stavový panel uzla $NODE_ID beží na porte 8501."
 
 if [ -z "${SWARM_JOIN_TOKEN:-}" ]; then
     echo
