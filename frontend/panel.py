@@ -29,9 +29,9 @@ NODE_URLS = {node: OWN_URL if node == NODE_ID else f"http://sklad-{node.lower()}
 def load_node(url):
     """Stav a databáza uzla, alebo None ak neodpovedá."""
     try:
-        status = requests.get(f"{url}/status", timeout=2)
+        status = requests.get(f"{url}/status", timeout=1)
         status.raise_for_status()
-        db = requests.get(f"{url}/db", timeout=2)
+        db = requests.get(f"{url}/db", timeout=1)
         db.raise_for_status()
         return {"stav": status.json(), "db": db.json()}
     except (requests.RequestException, ValueError):
@@ -58,6 +58,7 @@ def call_api(method, path, **kwargs):
 # stránka
 
 st.set_page_config(page_title=f"Stav uzlov – uzol {NODE_ID}", layout="wide")
+st.markdown("<style>[data-stale='true'] { opacity: 1 !important; }</style>", unsafe_allow_html=True)  # bez blikania
 st.title("Distribuovaný sklad – stav uzlov")
 
 
