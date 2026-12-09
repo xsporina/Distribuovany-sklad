@@ -1,59 +1,42 @@
-"""Kanonická podoba replikovaných dát a ich kontrolný súčet.
+"""Integrita: kontrolný súčet (SHA-256) replikovaných dát.
 
-Odosielateľ aj príjemca prevedú dáta na rovnaký tvar (množstvo ako reťazec
-s dvoma desatinnými miestami, časy v UTC, zoradené kľúče). Kontrolný súčet
-preto nezávisí od toho, ako JSON cestou prečíta PostgreSQL alebo Pydantic.
+Odosielateľ aj príjemca prevedú dáta na rovnaký tvar (množstvo ako text
+s dvoma desatinnými miestami, čas v UTC, zoradené kľúče) a z neho počítajú
+súčet. Ak sa dáta cestou poškodia, súčty sa nezhodujú a príjemca operáciu
+odmietne. Rovnaký súčet používa aj manifest uzla (/status).
 """
 
 import hashlib
 import json
-from collections.abc import Mapping
-from datetime import datetime, timezone
+from datetime import timezone
 from decimal import Decimal
-from typing import Any
-
-_TWO_PLACES = Decimal("0.01")
 
 
-def _quantity(value: Decimal) -> str:
-    return str(Decimal(value).quantize(_TWO_PLACES))
-
-
-def _timestamp(value: datetime | None) -> str | None:
-    if value is None:
-        return None
-    return value.astimezone(timezone.utc).isoformat()
-
-
-def material_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+def material_payload(row) -> dict:
     return {
         "id": row["id"],
         "sklad_id": row["sklad_id"],
         "nazov": row["nazov"],
-        "mnozstvo_kg": _quantity(row["mnozstvo_kg"]),
+        "mnozstvo_kg": str(Decimal(row["mnozstvo_kg"]).quantize(Decimal("0.01"))),
         "verzia": int(row["verzia"]),
-        "upravene": _timestamp(row["upravene"]),
+        "upravene": row["upravene"].astimezone(timezone.utc).isoformat(),
     }
 
 
-def movement_payload(row: Mapping[str, Any]) -> dict[str, Any]:
+def movement_payload(row) -> dict:
     return {
         "id": row["id"],
         "material_id": row["material_id"],
         "sklad_id": row["sklad_id"],
         "typ": row["typ"],
-        "mnozstvo_kg": _quantity(row["mnozstvo_kg"]),
+        "mnozstvo_kg": str(Decimal(row["mnozstvo_kg"]).quantize(Decimal("0.01"))),
         "vysledna_verzia": int(row["vysledna_verzia"]),
-        "vytvorene": _timestamp(row["vytvorene"]),
+        "vytvorene": row["vytvorene"].astimezone(timezone.utc).isoformat(),
     }
 
 
-def build_payload(
-    material: Mapping[str, Any],
-    movement: Mapping[str, Any] | None = None,
-    deleted: bool = False,
-) -> dict[str, Any]:
-    """Zmena materiálu (s pohybom alebo bez neho), alebo jeho zmazanie."""
+def build_payload(material, movement=None, deleted=False) -> dict:
+    """Jedna replikovaná operácia: zmena materiálu (príp. s pohybom) alebo zmazanie."""
     return {
         "material": material_payload(material),
         "pohyb": movement_payload(movement) if movement is not None else None,
@@ -61,11 +44,6 @@ def build_payload(
     }
 
 
-def checksum(payload: Mapping[str, Any]) -> str:
-    canonical = json.dumps(
-        payload,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+def checksum(data) -> str:
+    text = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()

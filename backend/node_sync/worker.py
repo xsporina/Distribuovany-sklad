@@ -1,283 +1,168 @@
-"""Synchronizačný worker uzla – všetka komunikácia s ostatnými uzlami.
+"""Synchronizačný worker – beží v samostatnom kontajneri.
 
-Pre každý ostatný uzol bežia dve samostatné vlákna, takže odpojený uzol
-(čakanie na timeout) nezdrží kontrolu ani odosielanie na ostatné uzly:
-  * kontrola spojenia – každé PEER_CHECK_SECONDS sekundy,
-  * odosielanie outboxu – iba keď je synchronizácia zapnutá; nové operácie
-    hneď, po chybe znovu o RETRY_SECONDS sekúnd (backend/node_sync/sender.py).
-Ďalšie vlákno naplní nový uzol dátami od ostatných uzlov (fill_node).
+Každé 2 sekundy prejde outbox a pošle čakajúce operácie ostatným uzlom:
+  * operácie ide v poradí, v akom vznikli (ORDER BY poradie),
+  * riadok z outboxu zmaže až po potvrdení od cieľa (HTTP 200)
+    → doručenie „at least once“; duplicity rieši idempotentný príjem
+    (backend/api/sync.py),
+  * pri chybe (uzol nedostupný, timeout, odmietnutie) zapíše chybu, prestane
+    posielať na tento uzol a skúsi to znova v ďalšom kole. Nič sa nestratí.
+
+Nový uzol (prázdna databáza) sa ešte pred odosielaním naplní dátami
+od ostatných uzlov (fill_node).
 """
 
-import json
-import logging
-import socket
-import threading
 import time
 from decimal import Decimal
 from pathlib import Path
-from urllib.request import urlopen
 
+import requests
 from psycopg.rows import dict_row
 
-from backend.config import (
-    APP_VERSION,
-    NODE_ID,
-    PEER_IDS,
-    PEER_PORT,
-    VERSION_HEADER,
-    peer_host,
-    peer_url,
-)
-from backend.db.connection import fetch_one, get_connection
-from backend.node_sync.outbox import enqueue_material_change
-from backend.node_sync.sender import sync_target
+from backend.config import NODE_ID, PEER_IDS, peer_url
+from backend.db.connection import get_connection
+from backend.db.logs import setup_logging
 
-PEER_CHECK_SECONDS = 3
-FILL_RETRY_SECONDS = 2
-# Ako často sa vlákno pozrie, či má čo odoslať.
-SEND_TICK_SECONDS = 0.5
-HEARTBEAT_SECONDS = 3
-# Healthcheck kontajnera kontroluje, ci sa subor nedavno zmenil.
+SYNC_INTERVAL_SECONDS = 2
+REQUEST_TIMEOUT_SECONDS = 3
+# Healthcheck kontajnera kontroluje, či sa tento súbor nedávno zmenil.
 HEARTBEAT_FILE = Path("/tmp/worker-heartbeat")
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-)
+# Logy sa ukladajú do tabuľky logy (backend/db/logs.py).
+log = setup_logging("worker")
+
+# Posledná zapísaná chyba pre každý uzol – tá istá chyba sa do logu
+# nezapisuje každé 2 sekundy znova, iba keď sa zmení.
+last_error: dict[str, str] = {}
 
 
-def record_heartbeat() -> None:
-    HEARTBEAT_FILE.write_text(str(time.time()))
-    # Cas posledneho behu zobrazuje stavovy panel.
-    with get_connection() as connection:
-        connection.execute(
-            """
-            INSERT INTO stav_workera (id, posledny_beh)
-            VALUES (1, CURRENT_TIMESTAMP)
-            ON CONFLICT (id) DO UPDATE SET posledny_beh = EXCLUDED.posledny_beh
-            """
-        )
-
-
-def check_peer(peer: str) -> None:
-    """Overí spojenie s uzlom (iba TCP spojenie, žiadna požiadavka)."""
-    try:
-        with socket.create_connection((peer_host(peer), PEER_PORT), timeout=2):
-            pass
-        reachable, error = True, None
-    except OSError as exc:
-        reachable, error = False, str(exc)
-        logging.warning("-> %s: nedostupný (%s)", peer, error)
-
-    with get_connection() as connection:
-        connection.execute(
-            """
-            INSERT INTO dostupnost_uzlov
-                (uzol, dostupny, posledna_kontrola, posledne_spojenie, chyba)
-            VALUES (%s, %s, CURRENT_TIMESTAMP,
-                    CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s)
-            ON CONFLICT (uzol) DO UPDATE
-            SET dostupny = EXCLUDED.dostupny,
-                posledna_kontrola = EXCLUDED.posledna_kontrola,
-                posledne_spojenie = COALESCE(EXCLUDED.posledne_spojenie,
-                                             dostupnost_uzlov.posledne_spojenie),
-                chyba = EXCLUDED.chyba
-            """,
-            (peer, reachable, reachable, error),
-        )
+def log_error_once(key: str, message: str) -> None:
+    if last_error.get(key) != message:
+        last_error[key] = message
+        log.warning(message)
 
 
 def node_state() -> dict:
-    """Stav uzla: synchronizacia_zapnuta (prepínač v paneli) a naplneny."""
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT synchronizacia_zapnuta, naplneny FROM stav_uzla WHERE id = 1")
-            return fetch_one(cursor)
+            cursor.execute("SELECT synchronizacia_zapnuta, naplneny FROM stav_uzla")
+            return cursor.fetchone()
 
 
-def send_to_peer(peer: str) -> float | None:
-    """Odošle outbox uzlu; vráti, o koľko sekúnd je ďalší pokus po chybe."""
-    if not node_state()["synchronizacia_zapnuta"]:
-        return None
-    info = sync_target(peer)
-    if info["odoslane"]:
-        logging.info("-> %s: odoslané %s, čaká %s", peer, info["odoslane"], info["caka"])
-    if info["stav"] == "chyba":
-        logging.warning(
-            "-> %s: odoslanie zlyhalo, čaká %s operácií (%s)",
-            peer, info["caka"], info["chyba"],
-        )
-    return info.get("dalsi_pokus_o_s")
+def fill_node() -> None:
+    """Naplní nový uzol: stiahne si obsah databáz ostatných uzlov (GET /db)
+    a uloží ho k sebe. Pri rovnakom materiáli od viacerých uzlov vyhrá
+    novšia verzia – rovnako ako pri bežnej replikácii.
 
-
-def download_peer_data(peer: str) -> dict | None:
-    """Obsah databázy iného uzla (GET /db), alebo None, ak neodpovedá
-    alebo beží na inej verzii programu."""
-    try:
-        with urlopen(f"{peer_url(peer)}/db", timeout=5) as response:
-            version = response.headers.get(VERSION_HEADER)
-            if version != APP_VERSION:
-                logging.warning(
-                    "Naplnenie: uzol %s beží na inej verzii programu (%s, tento uzol %s)",
-                    peer, version, APP_VERSION,
-                )
-                return None
-            return json.load(response, parse_float=Decimal)
-    except (OSError, ValueError) as error:
-        logging.warning("Naplnenie: uzol %s neodpovedá (%s)", peer, error)
-        return None
-
-
-def fill_node(_label: str) -> None:
-    """Naplní nový uzol dátami od ostatných uzlov – až keď je synchronizácia zapnutá.
-
-    Ostatné uzly mu dáta, ktoré mu doručili v minulosti, znova nepošlú (z ich
-    outboxu sú už zmazané), preto si ich stiahne sám. Počká, kým odpovedia
-    všetky ostatné uzly, a berie iba od naplnených (nový uzol nemá čo dať):
-      * materiály uzla – od neho samého, o svojich materiáloch rozhoduje vlastník,
-      * vlastné materiály tohto uzla a materiály uzla, ktorý je tiež nový –
-        z kópií na všetkých naplnených uzloch, vždy najnovšiu verziu.
-    Všetko vrátane príznaku „naplnený“ sa zapíše v jednej transakcii.
-    Dovtedy uzol neprijíma žiadne zmeny dát (backend/main.py).
+    Čaká, kým odpovedia všetky ostatné uzly, aby nevynechal niečie dáta.
+    Pri prvom spustení celého systému sú všetky uzly prázdne – naplnia sa
+    „ničím“ a hneď môžu pracovať.
     """
-    state = node_state()
-    if state["naplneny"] or not state["synchronizacia_zapnuta"]:
-        return
-
-    answers = {}
+    peer_data = []
     for peer in PEER_IDS:
-        data = download_peer_data(peer)
-        if data is None:
-            return  # skúsi znova o FILL_RETRY_SECONDS
-        answers[peer] = data
-    filled = {peer: data for peer, data in answers.items() if data["naplneny"]}
+        try:
+            response = requests.get(f"{peer_url(peer)}/db", timeout=REQUEST_TIMEOUT_SECONDS)
+            peer_data.append(response.json(parse_float=Decimal))
+        except (requests.RequestException, ValueError):
+            log_error_once("naplnenie", f"Naplnenie: čakám na uzol {peer}")
+            return  # skúsi znova v ďalšom kole
 
     with get_connection() as connection:
-        with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT naplneny FROM stav_uzla WHERE id = 1 FOR UPDATE")
-            if fetch_one(cursor)["naplneny"]:
-                return
-
-            for peer, data in filled.items():
-                owners = {}
-                for material in data["materialy"]:
-                    owner = material["sklad_id"]
-                    new_owner = owner in PEER_IDS and owner not in filled
-                    if owner not in (peer, NODE_ID) and not new_owner:
-                        continue
-                    owners[material["id"]] = owner
-                    # Novšia verzia prepíše staršiu (rovnako ako pri synchronizácii).
-                    cursor.execute(
-                        """
-                        INSERT INTO materialy (id, sklad_id, nazov, mnozstvo_kg, verzia, upravene)
-                        VALUES (%s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (id) DO UPDATE
-                        SET nazov = EXCLUDED.nazov,
-                            mnozstvo_kg = EXCLUDED.mnozstvo_kg,
-                            verzia = EXCLUDED.verzia,
-                            upravene = EXCLUDED.upravene
-                        WHERE materialy.verzia < EXCLUDED.verzia
-                        """,
-                        (
-                            material["id"], owner, material["nazov"],
-                            material["mnozstvo_kg"], material["verzia"], material["upravene"],
-                        ),
-                    )
-
-                for movement in data["pohyby"]:
-                    if movement["material_id"] not in owners:
-                        continue
-                    cursor.execute(
-                        """
-                        INSERT INTO pohyby (id, material_id, sklad_id, typ,
-                                            mnozstvo_kg, vysledna_verzia, vytvorene)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s)
-                        ON CONFLICT (id) DO NOTHING
-                        """,
-                        (
-                            movement["id"], movement["material_id"],
-                            owners[movement["material_id"]], movement["typ"],
-                            movement["mnozstvo_kg"], movement["vysledna_verzia"],
-                            movement["vytvorene"],
-                        ),
-                    )
-
-            # Číslovanie vlastných ID pokračuje za obnovenými (nevznikne druhý A-MAT-1).
-            cursor.execute(
-                r"""
-                SELECT setval('materialy_id_seq', n) FROM (
-                    SELECT max(substring(id FROM '(\d+)$')::bigint) AS n
-                    FROM materialy WHERE sklad_id = %s
-                ) AS posledne
-                WHERE n > COALESCE(pg_sequence_last_value('materialy_id_seq'), 0)
-                """,
-                (NODE_ID,),
-            )
-            cursor.execute(
-                r"""
-                SELECT setval('pohyby_id_seq', n) FROM (
-                    SELECT max(substring(id FROM '(\d+)$')::bigint) AS n
-                    FROM pohyby WHERE sklad_id = %s
-                ) AS posledne
-                WHERE n > COALESCE(pg_sequence_last_value('pohyby_id_seq'), 0)
-                """,
-                (NODE_ID,),
-            )
-
-            # Vlastné materiály sa znova pošlú všetkým uzlom – uzol, ktorý mal
-            # staršiu verziu (zmena preň zanikla so zmazaným outboxom), ju dostane;
-            # ostatné ju ako rovnakú verziu ignorujú.
-            cursor.execute("SELECT * FROM materialy WHERE sklad_id = %s ORDER BY id", (NODE_ID,))
-            for material in cursor.fetchall():
-                cursor.execute(
-                    "SELECT * FROM pohyby WHERE material_id = %s ORDER BY vysledna_verzia",
-                    (material["id"],),
+        for data in peer_data:
+            for m in data["materialy"]:
+                connection.execute(
+                    """
+                    INSERT INTO materialy (id, sklad_id, nazov, mnozstvo_kg, verzia, upravene)
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (id) DO UPDATE
+                    SET nazov = EXCLUDED.nazov, mnozstvo_kg = EXCLUDED.mnozstvo_kg,
+                        verzia = EXCLUDED.verzia, upravene = EXCLUDED.upravene
+                    WHERE materialy.verzia < EXCLUDED.verzia
+                    """,
+                    (m["id"], m["sklad_id"], m["nazov"], m["mnozstvo_kg"], m["verzia"], m["upravene"]),
                 )
-                movements = cursor.fetchall()
-                if not movements:
-                    enqueue_material_change(cursor, material)
-                for movement in movements:
-                    enqueue_material_change(cursor, material, movement)
+            for p in data["pohyby"]:
+                connection.execute(
+                    """
+                    INSERT INTO pohyby (id, material_id, sklad_id, typ,
+                                        mnozstvo_kg, vysledna_verzia, vytvorene)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (id) DO NOTHING
+                    """,
+                    (p["id"], p["material_id"], p["sklad_id"], p["typ"],
+                     p["mnozstvo_kg"], p["vysledna_verzia"], p["vytvorene"]),
+                )
 
-            cursor.execute("UPDATE stav_uzla SET naplneny = TRUE WHERE id = 1")
+        # Ak sa obnovili aj vlastné záznamy uzla (napr. A-MAT-3), číslovanie
+        # pokračuje za nimi – ďalší nový materiál bude A-MAT-4, nie A-MAT-1.
+        for table, sequence in (("materialy", "materialy_id_seq"), ("pohyby", "pohyby_id_seq")):
+            connection.execute(
+                f"""
+                SELECT setval('{sequence}', max(substring(id FROM '(\\d+)$')::bigint))
+                FROM {table} WHERE sklad_id = %s HAVING count(*) > 0
+                """,
+                (NODE_ID,),
+            )
 
-    logging.info(
-        "Naplnenie dokončené (dáta od uzlov: %s)",
-        ", ".join(sorted(filled)) or "žiadny uzol nemal dáta",
-    )
-
-
-def repeat(task, peer: str, interval: float) -> None:
-    """Spúšťa task(peer) dookola; chyba jedného behu vlákno nezastaví.
-    Ak task vráti čas do ďalšieho pokusu a ten je skôr, počká iba naň."""
-    while True:
-        started = time.monotonic()
-        wait = None
-        try:
-            wait = task(peer)
-        except Exception:
-            logging.exception("Chyba synchronizačného procesu (%s)", peer)
-        pause = interval - (time.monotonic() - started)
-        if wait is not None:
-            pause = min(pause, wait)
-        time.sleep(max(0.0, pause))
+        connection.execute("UPDATE stav_uzla SET naplneny = TRUE")
+    last_error.pop("naplnenie", None)
+    log.info("Naplnenie dokončené")
 
 
-threads = [
-    threading.Thread(target=repeat, args=(task, peer, interval), daemon=True)
-    for peer in PEER_IDS
-    for task, interval in ((check_peer, PEER_CHECK_SECONDS), (send_to_peer, SEND_TICK_SECONDS))
-]
-threads.append(
-    threading.Thread(target=repeat, args=(fill_node, "naplnenie", FILL_RETRY_SECONDS), daemon=True)
-)
-for thread in threads:
-    thread.start()
-
-# Heartbeat sa zapíše, iba ak všetky vlákna bežia.
-while all(thread.is_alive() for thread in threads):
+def send(target: str, item: dict) -> None:
+    """Pošle jednu operáciu; pri akomkoľvek neúspechu vyhodí výnimku."""
+    body = {
+        "operacia_id": str(item["operacia_id"]),
+        "zdrojovy_uzol": NODE_ID,
+        "kontrolny_sucet": item["kontrolny_sucet"],
+        "data": item["data"],
+    }
     try:
-        record_heartbeat()
+        response = requests.post(
+            f"{peer_url(target)}/sync/materials", json=body, timeout=REQUEST_TIMEOUT_SECONDS
+        )
+    except requests.RequestException as error:
+        raise RuntimeError(f"Uzol je nedostupný ({type(error).__name__})") from error
+    if response.status_code != 200:
+        raise RuntimeError(f"Uzol odmietol operáciu: HTTP {response.status_code} {response.text[:200]}")
+
+
+def sync_target(target: str) -> None:
+    """Odošle uzlu `target` všetko, čo preň čaká v outboxe."""
+    with get_connection() as connection:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute(
+                "SELECT * FROM outbox WHERE cielovy_uzol = %s ORDER BY poradie", (target,)
+            )
+            for item in cursor.fetchall():
+                try:
+                    send(target, item)
+                except RuntimeError as error:
+                    cursor.execute(
+                        "UPDATE outbox SET pokusy = pokusy + 1, posledna_chyba = %s WHERE poradie = %s",
+                        (str(error), item["poradie"]),
+                    )
+                    log_error_once(target, f"-> {target}: {error} (čaká v outboxe)")
+                    return  # ďalšie operácie by tiež zlyhali a musia ísť v poradí
+
+                cursor.execute("DELETE FROM outbox WHERE poradie = %s", (item["poradie"],))
+                connection.commit()  # potvrdené = zmazané z outboxu
+                if last_error.pop(target, None):
+                    log.info("-> %s: spojenie obnovené", target)
+                log.info("-> %s: odoslané %s v%s", target, item["material_id"],
+                         item["verzia_materialu"])
+
+
+while True:
+    HEARTBEAT_FILE.write_text(str(time.time()))
+    try:
+        state = node_state()
+        if state["synchronizacia_zapnuta"]:
+            if not state["naplneny"]:
+                fill_node()
+            for peer in PEER_IDS:
+                sync_target(peer)
     except Exception:
-        logging.exception("Chyba pri zápise heartbeatu")
-    time.sleep(HEARTBEAT_SECONDS)
+        # Chyba jedného kola (napr. reštart databázy) worker nezastaví.
+        log.exception("Chyba synchronizácie")
+    time.sleep(SYNC_INTERVAL_SECONDS)

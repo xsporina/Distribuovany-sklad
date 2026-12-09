@@ -1,72 +1,40 @@
 """Endpointy na prácu s materiálmi: vytvorenie, zoznam, premenovanie,
-pohyb (príjem / výdaj) a zmazanie. Každá zmena sa zapíše aj do outboxu."""
+pohyb (príjem / výdaj) a zmazanie.
 
-import logging
-from decimal import Decimal
-from typing import Any
+Každá zmena sa v tej istej transakcii zapíše aj do outboxu
+(enqueue_material_change) – odtiaľ ju worker pošle ostatným uzlom.
+Uzol preto funguje aj počas výpadku siete: zmena sa uloží lokálne
+a odošle sa, keď bude spojenie späť.
+"""
 
 from fastapi import APIRouter, HTTPException
-from psycopg import Cursor
 from psycopg.rows import dict_row
 
 from backend.api.schemas import MaterialCreate, MaterialMovement, MaterialUpdate
 from backend.config import NODE_ID
-from backend.db.connection import fetch_one, get_connection
+from backend.db.connection import get_connection
+from backend.db.logs import setup_logging
 from backend.node_sync.outbox import enqueue_material_change
 
 router = APIRouter()
 
-MAX_QUANTITY_KG = Decimal("999999999999.99")
-
-# Zmeny dát zapisuje do logu uzla (logger uvicornu); stavový panel
-# zobrazuje z centrálneho logu iba riadky so značkou „ZMENA:“.
-log = logging.getLogger("uvicorn.error")
+# Zmeny dát sa zapisujú do tabuľky logy (backend/db/logs.py).
+log = setup_logging("app")
 
 
-def _lock_own_material(cursor: Cursor[Any], material_id: str) -> dict[str, Any]:
-    """Uzamkne materiál na úpravu; upravovať ho smie iba sklad, ktorý ho vlastní."""
-    cursor.execute(
-        "SELECT * FROM materialy WHERE id = %s FOR UPDATE",
-        (material_id,),
-    )
+def lock_own_material(cursor, material_id: str) -> dict:
+    """Uzamkne materiál na úpravu. Upravovať ho smie iba uzol, ktorý ho vlastní –
+    vďaka tomu nemôžu vzniknúť konflikty dvoch súčasných úprav na rôznych uzloch."""
+    cursor.execute("SELECT * FROM materialy WHERE id = %s FOR UPDATE", (material_id,))
     material = cursor.fetchone()
-
     if material is None:
         raise HTTPException(status_code=404, detail="Materiál neexistuje.")
-
     if material["sklad_id"] != NODE_ID:
         raise HTTPException(
             status_code=403,
-            detail=(
-                f"Materiál patrí skladu {material['sklad_id']}, "
-                "upravovať ho môže iba jeho vlastník."
-            ),
+            detail=f"Materiál patrí skladu {material['sklad_id']}, upravovať ho môže iba on.",
         )
-
     return material
-
-
-@router.post("/materials", status_code=201)
-def create_material(material: MaterialCreate):
-    with get_connection() as connection:
-        with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT nextval('materialy_id_seq') AS number")
-            material_id = f"{NODE_ID}-MAT-{fetch_one(cursor)['number']}"
-
-            cursor.execute(
-                """
-                INSERT INTO materialy (id, sklad_id, nazov)
-                VALUES (%s, %s, %s)
-                RETURNING *
-                """,
-                (material_id, NODE_ID, material.nazov),
-            )
-            created = fetch_one(cursor)
-
-            enqueue_material_change(cursor, created)
-
-    log.info("ZMENA: %s pridaný materiál „%s“", material_id, material.nazov)
-    return created
 
 
 @router.get("/materials")
@@ -77,51 +45,43 @@ def get_materials():
             return cursor.fetchall()
 
 
-@router.get("/materials/{material_id}/movements")
-def get_material_movements(material_id: str):
+@router.post("/materials", status_code=201)
+def create_material(material: MaterialCreate):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
+            # Jedinečné ID v celom systéme: predpona uzla + poradové číslo.
+            cursor.execute("SELECT nextval('materialy_id_seq') AS n")
+            material_id = f"{NODE_ID}-MAT-{cursor.fetchone()['n']}"
+
             cursor.execute(
-                """
-                SELECT *
-                FROM pohyby
-                WHERE material_id = %s
-                ORDER BY vysledna_verzia
-                """,
-                (material_id,),
+                "INSERT INTO materialy (id, sklad_id, nazov) VALUES (%s, %s, %s) RETURNING *",
+                (material_id, NODE_ID, material.nazov),
             )
-            return cursor.fetchall()
+            created = cursor.fetchone()
+            enqueue_material_change(cursor, created)
+
+    log.info("%s pridaný materiál „%s“", material_id, material.nazov)
+    return created
 
 
 @router.patch("/materials/{material_id}")
 def update_material(material_id: str, update: MaterialUpdate):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            material = _lock_own_material(cursor, material_id)
-
-            # Rovnaký názov = žiadna zmena, nová verzia nevznikne.
-            if material["nazov"] == update.nazov:
-                return material
-
+            old = lock_own_material(cursor, material_id)
             cursor.execute(
                 """
                 UPDATE materialy
-                SET nazov = %s,
-                    verzia = verzia + 1,
-                    upravene = CURRENT_TIMESTAMP
+                SET nazov = %s, verzia = verzia + 1, upravene = CURRENT_TIMESTAMP
                 WHERE id = %s
                 RETURNING *
                 """,
                 (update.nazov, material_id),
             )
-            updated = fetch_one(cursor)
-
+            updated = cursor.fetchone()
             enqueue_material_change(cursor, updated)
 
-    log.info(
-        "ZMENA: %s premenovaný z „%s“ na „%s“",
-        material_id, material["nazov"], update.nazov,
-    )
+    log.info("%s premenovaný z „%s“ na „%s“", material_id, old["nazov"], update.nazov)
     return updated
 
 
@@ -129,68 +89,40 @@ def update_material(material_id: str, update: MaterialUpdate):
 def move_material(material_id: str, movement: MaterialMovement):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            material = _lock_own_material(cursor, material_id)
+            material = lock_own_material(cursor, material_id)
 
-            if movement.typ == "prijem":
-                new_quantity = material["mnozstvo_kg"] + movement.mnozstvo_kg
-            else:
-                new_quantity = material["mnozstvo_kg"] - movement.mnozstvo_kg
-
+            change = movement.mnozstvo_kg if movement.typ == "prijem" else -movement.mnozstvo_kg
+            new_quantity = material["mnozstvo_kg"] + change
             if new_quantity < 0:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Nedostatok materiálu na sklade.",
-                )
-
-            if new_quantity > MAX_QUANTITY_KG:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Prekročená maximálna kapacita evidovaného množstva.",
-                )
+                raise HTTPException(status_code=409, detail="Nedostatok materiálu na sklade.")
 
             cursor.execute(
                 """
                 UPDATE materialy
-                SET mnozstvo_kg = %s,
-                    verzia = verzia + 1,
-                    upravene = CURRENT_TIMESTAMP
+                SET mnozstvo_kg = %s, verzia = verzia + 1, upravene = CURRENT_TIMESTAMP
                 WHERE id = %s
                 RETURNING *
                 """,
                 (new_quantity, material_id),
             )
-            updated = fetch_one(cursor)
+            updated = cursor.fetchone()
 
-            cursor.execute("SELECT nextval('pohyby_id_seq') AS number")
-            movement_id = f"{NODE_ID}-POH-{fetch_one(cursor)['number']}"
-
+            cursor.execute("SELECT nextval('pohyby_id_seq') AS n")
+            movement_id = f"{NODE_ID}-POH-{cursor.fetchone()['n']}"
             cursor.execute(
                 """
-                INSERT INTO pohyby (
-                    id, material_id, sklad_id,
-                    typ, mnozstvo_kg, vysledna_verzia
-                )
+                INSERT INTO pohyby (id, material_id, sklad_id, typ, mnozstvo_kg, vysledna_verzia)
                 VALUES (%s, %s, %s, %s, %s, %s)
                 RETURNING *
                 """,
-                (
-                    movement_id,
-                    material_id,
-                    NODE_ID,
-                    movement.typ,
-                    movement.mnozstvo_kg,
-                    updated["verzia"],
-                ),
+                (movement_id, material_id, NODE_ID, movement.typ,
+                 movement.mnozstvo_kg, updated["verzia"]),
             )
-            recorded = fetch_one(cursor)
-
+            recorded = cursor.fetchone()
             enqueue_material_change(cursor, updated, recorded)
 
-    log.info(
-        "ZMENA: %s %s %s kg „%s“, na sklade %s kg",
-        material_id, "príjem" if movement.typ == "prijem" else "výdaj",
-        movement.mnozstvo_kg, material["nazov"], new_quantity,
-    )
+    log.info("%s %s %s kg, na sklade %s kg",
+             material_id, movement.typ, movement.mnozstvo_kg, new_quantity)
     return {"material": updated, "pohyb": recorded}
 
 
@@ -198,12 +130,10 @@ def move_material(material_id: str, movement: MaterialMovement):
 def delete_material(material_id: str):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            material = _lock_own_material(cursor, material_id)
-
+            material = lock_own_material(cursor, material_id)
             # Zmaže materiál aj jeho pohyby (ON DELETE CASCADE).
             cursor.execute("DELETE FROM materialy WHERE id = %s", (material_id,))
-
             enqueue_material_change(cursor, material, deleted=True)
 
-    log.info("ZMENA: %s zmazaný materiál „%s“", material_id, material["nazov"])
+    log.info("%s zmazaný materiál „%s“", material_id, material["nazov"])
     return material

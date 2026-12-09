@@ -1,8 +1,11 @@
+"""Tvar dát, ktoré API prijíma (Pydantic ich automaticky skontroluje)."""
+
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import BaseModel, Field
 
 
 class MaterialCreate(BaseModel):
@@ -15,38 +18,28 @@ class MaterialUpdate(BaseModel):
 
 class MaterialMovement(BaseModel):
     typ: Literal["prijem", "vydaj"]
-    mnozstvo_kg: Decimal = Field(
-        gt=0,
-        max_digits=14,
-        decimal_places=2,
-    )
+    mnozstvo_kg: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
 
+
+# --- Replikácia medzi uzlami ---------------------------------------------
 
 class MaterialState(BaseModel):
-    id: str = Field(min_length=1, max_length=50)
-    sklad_id: str = Field(min_length=1)
-    nazov: str = Field(min_length=1, max_length=100)
-    mnozstvo_kg: Decimal = Field(
-        ge=0,
-        max_digits=14,
-        decimal_places=2,
-    )
-    verzia: int = Field(ge=1)
-    upravene: AwareDatetime
+    id: str
+    sklad_id: str
+    nazov: str
+    mnozstvo_kg: Decimal
+    verzia: int
+    upravene: datetime
 
 
 class MovementState(BaseModel):
-    id: str = Field(min_length=1, max_length=50)
-    material_id: str = Field(min_length=1, max_length=50)
-    sklad_id: str = Field(min_length=1)
+    id: str
+    material_id: str
+    sklad_id: str
     typ: Literal["prijem", "vydaj"]
-    mnozstvo_kg: Decimal = Field(
-        gt=0,
-        max_digits=14,
-        decimal_places=2,
-    )
-    vysledna_verzia: int = Field(ge=1)
-    vytvorene: AwareDatetime
+    mnozstvo_kg: Decimal
+    vysledna_verzia: int
+    vytvorene: datetime
 
 
 class SyncPayload(BaseModel):
@@ -55,12 +48,12 @@ class SyncPayload(BaseModel):
     zmazanie: bool = False
 
 
-class SyncToggle(BaseModel):
-    zapnuta: bool
-
-
 class SyncOperation(BaseModel):
     operacia_id: UUID
-    zdrojovy_uzol: str = Field(min_length=1)
-    kontrolny_sucet: str = Field(pattern=r"^[0-9a-f]{64}$")
+    zdrojovy_uzol: str
+    kontrolny_sucet: str
     data: SyncPayload
+
+
+class SyncToggle(BaseModel):
+    zapnuta: bool

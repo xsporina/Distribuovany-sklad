@@ -3,15 +3,6 @@
 # Názov projektu (sklad-b) aj sieťový alias sa odvodia z NODE_ID.
 name: sklad-${NODE_ID:?Chýba NODE_ID v .env}
 
-# Logy všetkých kontajnerov sa posielajú (syslog cez UDP) na počítač
-# so stavovým panelom, ktorý ich prijíma (frontend/panel.py). `docker logs` funguje ďalej.
-x-logging: &logging
-  driver: syslog
-  options:
-    syslog-address: "udp://${LOG_ADDRESS:?Chýba LOG_ADDRESS v .env}"
-    syslog-format: rfc5424micro
-    tag: "{{.Name}}"
-
 services:
   app:
     build: .
@@ -19,8 +10,8 @@ services:
     ports:
       - "8000:8000"
     networks:
-      # Prevádzka z portu uzla ide cez sieť uzla, nie cez sklad-sync –
-      # inak by požiadavky z lokálnej siete vyzerali ako zo swarm siete.
+      # Požiadavky na port 8000 idú cez lokálnu sieť uzla, nie cez sklad-sync
+      # (inak by z bežnej siete vyzerali ako od iného uzla – backend/api/access.py).
       default:
         gw_priority: 1
       sync:
@@ -41,7 +32,6 @@ services:
       db:
         condition: service_healthy
         restart: true
-    logging: *logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
@@ -57,7 +47,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Chýba POSTGRES_PASSWORD v .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    logging: *logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
@@ -76,7 +65,6 @@ services:
     networks:
       default: {}
       sync: {}
-    logging: *logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 30 else 1)"]
@@ -103,7 +91,6 @@ services:
     depends_on:
       app:
         condition: service_healthy
-    logging: *logging
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]

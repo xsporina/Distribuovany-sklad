@@ -1,83 +1,44 @@
-"""Aplikácia uzla: pri štarte vytvorí tabuľky a pripojí všetky endpointy.
-
-Nový uzol (nová databáza) neprijme žiadnu zmenu dát – od používateľa ani
-od ostatných uzlov –, kým ho worker po zapnutí synchronizácie nenaplní dátami
-od ostatných uzlov (backend/node_sync/worker.py). Inak by mohli vzniknúť dva
-materiály s rovnakým ID. Ostatné uzly odmietnuté zmeny zopakujú neskôr.
-
-Zmeny od iného uzla prijme iba pri rovnakej verzii programu (X-Verzia-Programu).
-"""
+"""Aplikácia uzla: pri štarte vytvorí tabuľky a pripojí všetky endpointy."""
 
 from pathlib import Path
-from typing import LiteralString, cast
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from backend.api import materials, status, sync
 from backend.api.access import restrict_by_network
-from backend.config import APP_VERSION, NODE_ID, VERSION_HEADER
+from backend.config import NODE_ID
 from backend.db.connection import get_connection
 
-SCHEMA_FILE = Path(__file__).parent / "db" / "schema.sql"
+# Tabuľky sa vytvoria iba ak ešte neexistujú (CREATE TABLE IF NOT EXISTS),
+# takže reštart kontajnera dáta nezmaže.
+schema = (Path(__file__).parent / "db" / "schema.sql").read_text(encoding="utf-8-sig")
+with get_connection() as connection:
+    connection.execute(schema)  # type: ignore[arg-type]
 
 
 def is_filled() -> bool:
     with get_connection() as connection:
-        row = connection.execute("SELECT naplneny FROM stav_uzla WHERE id = 1").fetchone()
-    return bool(row and row[0])
+        return connection.execute("SELECT naplneny FROM stav_uzla").fetchone()[0]
 
 
-async def block_until_filled(request, call_next):
-    """Kým nie je uzol naplnený, odmietne všetky zmeny dát
-    (čítanie a prepínač synchronizácie povolí)."""
+async def block_until_filled(request: Request, call_next):
+    """Nový uzol neprijme zápis materiálu, kým si nestiahne dáta od ostatných
+    uzlov – inak by mohol znova vytvoriť ID, ktoré už existuje (napr. A-MAT-1)."""
     if (
-        request.method != "GET"
-        and request.url.path != "/sync/stav"
+        request.url.path.startswith("/materials")
+        and request.method != "GET"
         and not await run_in_threadpool(is_filled)
     ):
         return JSONResponse(
             status_code=503,
-            content={
-                "detail": (
-                    f"Uzol {NODE_ID} ešte nie je naplnený dátami od ostatných uzlov. "
-                    "Naplní sa po zapnutí synchronizácie, potom budú zmeny možné."
-                )
-            },
+            content={"detail": f"Uzol {NODE_ID} sa ešte napĺňa dátami od ostatných uzlov."},
         )
     return await call_next(request)
 
 
-async def check_program_version(request, call_next):
-    """Zmeny od iného uzla prijme iba pri rovnakej verzii programu – inak by
-    uzly s rôznym kódom mohli rovnaké dáta spracovať rôzne. Odmietnutá zmena
-    ostane v outboxe odosielateľa a prejde, keď budú uzly na rovnakej verzii."""
-    version = request.headers.get(VERSION_HEADER)
-    if request.url.path == "/sync/materials" and version != APP_VERSION:
-        response = JSONResponse(
-            status_code=409,
-            content={
-                "detail": (
-                    f"Uzol {NODE_ID} beží na inej verzii programu ({APP_VERSION}) "
-                    f"ako odosielateľ ({version or 'neznáma'})."
-                )
-            },
-        )
-    else:
-        response = await call_next(request)
-    response.headers[VERSION_HEADER] = APP_VERSION
-    return response
-
-
-with open(SCHEMA_FILE, encoding="utf-8-sig") as sql_file:
-    with get_connection() as connection:
-        connection.execute(cast(LiteralString, sql_file.read()))
-
 app = FastAPI(title="Distribuovaný sklad")
-# Posledný pridaný middleware beží ako prvý:
-# kontrola siete, potom naplnenie uzla, potom verzia programu.
-app.middleware("http")(check_program_version)
 app.middleware("http")(block_until_filled)
 app.middleware("http")(restrict_by_network)
 
