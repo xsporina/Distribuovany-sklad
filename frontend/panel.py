@@ -1,6 +1,7 @@
 """Stavový panel (Streamlit).
 
 Beží na každom uzle ako samostatná služba `panel` (compose.yaml) so sieťou zdieľanou s API.
+Prístup iba z LOCAL_NETWORK uzla (kontrola na začiatku stránky).
 Dáta sa dajú meniť iba v databáze tohto uzla (cez API na 127.0.0.1:8000).
 Stav a databázy ostatných uzlov panel iba zobrazuje, každé 3 sekundy. Ak neodpovedajú,
 panel funguje ďalej a ukazuje iba tento uzol.
@@ -9,11 +10,13 @@ panel funguje ďalej a ukazuje iba tento uzol.
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from ipaddress import ip_address, ip_network
 
 import requests
 import streamlit as st
 
 NODE_ID = os.environ["NODE_ID"]
+LOCAL_NETWORK = ip_network(os.environ["LOCAL_NETWORK"])
 NODES = [node.strip() for node in os.environ["NODES"].split(",") if node.strip()]
 if NODE_ID not in NODES:
     NODES.insert(0, NODE_ID)
@@ -58,6 +61,18 @@ def call_api(method, path, **kwargs):
 # stránka
 
 st.set_page_config(page_title=f"Stav uzlov – uzol {NODE_ID}", layout="wide")
+
+# panel volá API cez 127.0.0.1, kde access.py povolí všetko, preto sa sieť klienta kontroluje tu:
+# do panelu sa dostane iba prehliadač z LOCAL_NETWORK tohto uzla (neznáma adresa = zamietnuté)
+try:
+    client = ip_address(st.context.ip_address)
+except (TypeError, ValueError):
+    client = None
+if client is None or not (client in LOCAL_NETWORK or client.is_loopback):
+    st.error(f"Prístup do panelu uzla {NODE_ID} je povolený iba z lokálnej siete {LOCAL_NETWORK}. "
+             f"Vaša adresa: {client or 'neznáma'}.")
+    st.stop()
+
 st.markdown("<style>[data-stale='true'] { opacity: 1 !important; }</style>", unsafe_allow_html=True)  # bez blikania
 st.title("Distribuovaný sklad – stav uzlov")
 
