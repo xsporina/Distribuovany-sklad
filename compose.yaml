@@ -7,8 +7,9 @@ services:
     image: sklad-app
     ports:
       - "8000:8000"
+      # stavový panel, beží v tomto kontajneri (start.sh)
+      - "8501:8501"
     networks:
-      # port 8000 ide cez lokálnu sieť, nie cez sklad-sync (kvôli access.py)
       default:
         gw_priority: 1
       sync:
@@ -16,7 +17,7 @@ services:
           - sklad-${NODE_ID}
     environment: &app_environment
       NODE_ID: ${NODE_ID}
-      # zoznam uzlov, uzol X je na http://sklad-x:8000
+      # zoznam uzlov
       NODES: ${NODES:-A,B,C}
       DB_HOST: db
       DB_PORT: 5432
@@ -65,31 +66,6 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/worker-heartbeat') < 30 else 1)"]
-      interval: 10s
-      timeout: 5s
-      start_period: 15s
-      retries: 3
-
-  # panel (Streamlit), predvolene sa nespúšťa
-  # zapnutie: docker compose --profile panel up -d
-  panel:
-    build: .
-    image: sklad-app
-    command: ["streamlit", "run", "frontend/panel.py", "--server.headless", "true",
-              "--server.port", "8501", "--browser.gatherUsageStats", "false"]
-    profiles: ["panel"]
-    ports:
-      - "8501:8501"
-    environment:
-      NODES: ${NODES:-A,B,C}
-    networks:
-      sync: {}
-    depends_on:
-      app:
-        condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8501/_stcore/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       start_period: 15s

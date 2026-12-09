@@ -1,27 +1,27 @@
 """Stavový panel (Streamlit).
 
-Každé 3 sekundy načíta stav a databázy všetkých uzlov a zobrazí ich vedľa seba.
-Logy zo všetkých uzlov spojí do jednej tabuľky.
-
-Spustenie:
-  - na uzle: docker compose --profile panel up -d
-  - na notebooku: streamlit run frontend/panel.py (adresy uzlov vo frontend/.env, NODE_URLS=...)
+Beží na každom uzle v tom istom kontajneri ako API a spúšťa sa automaticky spolu s ním (start.sh).
+Dáta sa dajú meniť iba v databáze tohto uzla (cez API na 127.0.0.1:8000).
+Stav a databázy ostatných uzlov panel iba zobrazuje, každé 3 sekundy. Ak neodpovedajú,
+panel funguje ďalej a ukazuje iba tento uzol.
 """
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
-from pathlib import Path
 
 import requests
 import streamlit as st
-from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).parent / ".env")
+NODE_ID = os.environ["NODE_ID"]
+NODES = [node.strip() for node in os.environ["NODES"].split(",") if node.strip()]
+if NODE_ID not in NODES:
+    NODES.insert(0, NODE_ID)
 
-if "NODE_URLS" in os.environ:
-    NODE_URLS = [u.strip() for u in os.environ["NODE_URLS"].split(",") if u.strip()]
-else:
-    NODE_URLS = [f"http://sklad-{n.strip().lower()}:8000" for n in os.environ["NODES"].split(",")]
+# vlastný uzol cez loopback, ostatné cez sieť sklad-sync (uzol X je na http://sklad-x:8000)
+OWN_URL = "http://127.0.0.1:8000"
+NODE_URLS = {node: OWN_URL if node == NODE_ID else f"http://sklad-{node.lower()}:8000"
+             for node in NODES}
 
 
 # komunikácia s uzlami
@@ -29,44 +29,53 @@ else:
 def load_node(url):
     """Stav a databáza uzla, alebo None ak neodpovedá."""
     try:
-        status = requests.get(f"{url}/status", timeout=2).json()
-        db = requests.get(f"{url}/db", timeout=2).json()
+        status = requests.get(f"{url}/status", timeout=2)
+        status.raise_for_status()
+        db = requests.get(f"{url}/db", timeout=2)
+        db.raise_for_status()
+        return {"stav": status.json(), "db": db.json()}
     except (requests.RequestException, ValueError):
         return None
-    return {"stav": status, "db": db}
 
 
-def call_api(method, url, **kwargs):
+def load_all_nodes():
+    """Načíta všetky uzly naraz, aby nedostupný uzol nezdržiaval ostatné."""
+    with ThreadPoolExecutor(max_workers=len(NODES)) as pool:
+        return list(pool.map(load_node, NODE_URLS.values()))
+
+
+def call_api(method, path, **kwargs):
+    """Zmena dát vždy iba na vlastnom uzle."""
     try:
-        response = requests.request(method, url, timeout=5, **kwargs)
+        response = requests.request(method, f"{OWN_URL}{path}", timeout=5, **kwargs)
         message = "Hotovo." if response.ok else f"Chyba {response.status_code}: {response.json().get('detail')}"
-    except requests.RequestException:
-        message = f"{url} neodpovedá."
+    except (requests.RequestException, ValueError):
+        message = f"Uzol {NODE_ID} neodpovedá."
     st.session_state["vysledok"] = message
     st.rerun()
 
 
 # stránka
 
-st.set_page_config(page_title="Stav uzlov", layout="wide")
+st.set_page_config(page_title=f"Stav uzlov – uzol {NODE_ID}", layout="wide")
 st.title("Distribuovaný sklad – stav uzlov")
 
 
 def edit_section():
-    """Formuláre na úpravu dát (materiál sa dá meniť iba na uzle, ktorý ho vlastní)."""
-    st.subheader("Úpravy")
+    """Formuláre na úpravu dát tohto uzla (materiál sa dá meniť iba na uzle, ktorý ho vlastní)."""
+    st.subheader(f"Úpravy – uzol {NODE_ID}")
     if "vysledok" in st.session_state:
         st.info(st.session_state.pop("vysledok"))
 
-    url = st.selectbox("Uzol", NODE_URLS)
     try:
-        node_id = requests.get(f"{url}/health", timeout=2).json()["uzol"]
-        materials = requests.get(f"{url}/materials", timeout=2).json()
-    except (requests.RequestException, ValueError, KeyError):
-        st.warning("Uzol neodpovedá.")
+        response = requests.get(f"{OWN_URL}/materials", timeout=2)
+        response.raise_for_status()
+        materials = response.json()
+    except (requests.RequestException, ValueError):
+        st.warning(f"Uzol {NODE_ID} neodpovedá.")
         return
     own = {f"{m['id']} – {m['nazov']} ({m['mnozstvo_kg']} kg)": m["id"]
-           for m in materials if m["sklad_id"] == node_id}
+           for m in materials if m["sklad_id"] == NODE_ID}
 
     add_tab, move_tab, rename_tab, delete_tab = st.tabs(
         ["Pridať materiál", "Príjem / výdaj", "Premenovať", "Zmazať"])
@@ -74,26 +83,26 @@ def edit_section():
     with add_tab, st.form("pridat"):
         name = st.text_input("Názov")
         if st.form_submit_button("Pridať"):
-            call_api("POST", f"{url}/materials", json={"nazov": name})
+            call_api("POST", "/materials", json={"nazov": name})
 
     with move_tab, st.form("pohyb"):
         label = st.selectbox("Materiál", own)
         kind = st.radio("Typ", ["prijem", "vydaj"], horizontal=True)
         amount = st.number_input("Množstvo (kg)", min_value=0.01, value=1.0, format="%.2f")
         if st.form_submit_button("Zapísať") and label:
-            call_api("POST", f"{url}/materials/{own[label]}/movement",
+            call_api("POST", f"/materials/{own[label]}/movement",
                      json={"typ": kind, "mnozstvo_kg": f"{amount:.2f}"})
 
     with rename_tab, st.form("premenovat"):
         label = st.selectbox("Materiál", own)
         name = st.text_input("Nový názov")
         if st.form_submit_button("Premenovať") and label:
-            call_api("PATCH", f"{url}/materials/{own[label]}", json={"nazov": name})
+            call_api("PATCH", f"/materials/{own[label]}", json={"nazov": name})
 
     with delete_tab, st.form("zmazat"):
         label = st.selectbox("Materiál", own)
         if st.form_submit_button("Zmazať") and label:
-            call_api("DELETE", f"{url}/materials/{own[label]}")
+            call_api("DELETE", f"/materials/{own[label]}")
 
 
 edit_section()
@@ -101,31 +110,42 @@ edit_section()
 
 @st.fragment(run_every=3)
 def panel():
-    nodes = [load_node(url) for url in NODE_URLS]
+    nodes = load_all_nodes()
     online = [n for n in nodes if n]
-    checksums = {n["stav"]["manifest"]["kontrolny_sucet"] for n in online}
-    st.write(
-        ("Všetky uzly odpovedajú. " if len(online) == len(nodes) else "Niektoré uzly neodpovedajú. ")
-        + ("**Dáta sú zhodné.**" if len(checksums) == 1 else "**Dáta sa líšia.**")
-    )
+    offline_ids = [node_id for node_id, n in zip(NODES, nodes) if n is None]
+
+    summary = ["Všetky uzly odpovedajú." if not offline_ids
+               else f"Neodpovedajú uzly: {', '.join(offline_ids)}."]
+    if len(online) > 1:  # porovnávať sa dá, až keď odpovedajú aspoň dva uzly
+        checksums = {n["stav"]["manifest"]["kontrolny_sucet"] for n in online}
+        summary.append("**Dáta sú zhodné.**" if len(checksums) == 1 else "**Dáta sa líšia.**")
+    st.write(" ".join(summary))
 
     # stav uzlov
     st.subheader("Stav uzlov")
-    for column, url, node in zip(st.columns(len(nodes)), NODE_URLS, nodes):
+    for column, node_id, node in zip(st.columns(len(NODES)), NODES, nodes):
         with column:
             if node is None:
-                st.error(f"{url} – nedostupný")
+                st.error(f"Uzol {node_id} – nedostupný")
                 continue
             s = node["stav"]
             m = s["manifest"]
-            st.markdown(f"**Uzol {s['uzol']}**")
+            own = node_id == NODE_ID
+            st.markdown(f"**Uzol {s['uzol']}**" + (" (tento uzol)" if own else ""))
             if not s["naplneny"]:
                 st.warning("Nový uzol – čaká na naplnenie dátami od ostatných uzlov")
             st.text(f"Materiály: {m['pocet_materialov']}   Pohyby: {m['pocet_pohybov']}\n"
                     f"Kontrolný súčet: {m['kontrolny_sucet'][:12]}")
             enabled = s["synchronizacia_zapnuta"]
-            if st.toggle("Synchronizácia", value=enabled, key=f"sync_{url}_{enabled}") != enabled:
-                requests.put(f"{url}/sync/stav", json={"zapnuta": not enabled}, timeout=5)
+            if own:
+                # synchronizáciu je možné prepínať iba na vlastnom uzle
+                if st.toggle("Synchronizácia", value=enabled, key=f"sync_{node_id}_{enabled}") != enabled:
+                    try:
+                        requests.put(f"{OWN_URL}/sync/stav", json={"zapnuta": not enabled}, timeout=5)
+                    except requests.RequestException:
+                        pass
+            else:
+                st.caption(f"Synchronizácia: {'zapnutá' if enabled else 'vypnutá'}")
             for target, info in s["outbox"].items():
                 if info["caka"] == 0:
                     st.success(f"→ {target}: všetko odoslané")
@@ -139,15 +159,15 @@ def panel():
     # databázy vedľa seba
     for table, title in [("materialy", "Materiály"), ("pohyby", "Pohyby"), ("outbox", "Outbox")]:
         st.subheader(title)
-        for column, url, node in zip(st.columns(len(nodes)), NODE_URLS, nodes):
+        for column, node_id, node in zip(st.columns(len(NODES)), NODES, nodes):
             with column:
                 if node is None:
-                    st.caption(f"{url} neodpovedá")
+                    st.caption(f"Uzol {node_id} neodpovedá")
                 else:
                     st.caption(f"Uzol {node['db']['uzol']}")
                     st.dataframe(node["db"][table], hide_index=True)
 
-    # logy zo všetkých uzlov
+    # logy zo všetkých uzlov, ktoré odpovedajú
     st.subheader("Logy uzlov")
     logs = [
         {"Čas": datetime.fromisoformat(row["cas"]).astimezone(), "Uzol": node["db"]["uzol"],
