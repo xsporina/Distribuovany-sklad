@@ -66,6 +66,8 @@ st.set_page_config(page_title=f"Stav uzlov – uzol {NODE_ID}", layout="wide")
 # do panelu sa dostane iba prehliadač z LOCAL_NETWORK tohto uzla (neznáma adresa = zamietnuté)
 try:
     client = ip_address(st.context.ip_address)
+    if client.version == 6 and client.ipv4_mapped:  # ::ffff:10.1.0.10 je IPv4 adresa 10.1.0.10
+        client = client.ipv4_mapped
 except (TypeError, ValueError):
     client = None
 if client is None or not (client in LOCAL_NETWORK or client.is_loopback):
