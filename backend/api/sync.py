@@ -9,11 +9,12 @@ Príjem je idempotentný, takže duplicitné alebo staršie doručenie nič nepo
 from fastapi import APIRouter, HTTPException
 
 from backend.api.schemas import SyncOperation
-from backend.config import NODE_ID
+from backend.api.access import only_from
+from backend.config import NODE_ID, SYNC_NETWORK
 from backend.db.connection import get_connection
 from backend.node_sync.payload import build_payload, checksum
 
-router = APIRouter()
+router = APIRouter(dependencies=[only_from(SYNC_NETWORK)])
 
 
 @router.post("/sync/materials")

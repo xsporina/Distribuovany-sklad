@@ -10,11 +10,12 @@ import psycopg
 from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
 
-from backend.config import NODE_ID, PEER_IDS
+from backend.api.access import only_from
+from backend.config import LOCAL_NETWORK, NODE_ID, PEER_IDS, SYNC_NETWORK
 from backend.db.connection import get_connection
 from backend.node_sync.payload import checksum, material_payload, movement_payload
 
-router = APIRouter()
+router = APIRouter(dependencies=[only_from(LOCAL_NETWORK, SYNC_NETWORK)])
 
 
 @router.get("/health")

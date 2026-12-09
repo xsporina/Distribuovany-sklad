@@ -8,12 +8,13 @@ from fastapi import APIRouter, HTTPException
 from psycopg.rows import dict_row
 
 from backend.api.schemas import MaterialCreate, MaterialMovement, MaterialUpdate
-from backend.config import NODE_ID
+from backend.api.access import only_from
+from backend.config import LOCAL_NETWORK, NODE_ID
 from backend.db.connection import get_connection
 from backend.db.logs import setup_logging
 from backend.node_sync.outbox import enqueue_material_change
 
-router = APIRouter()
+router = APIRouter(dependencies=[only_from(LOCAL_NETWORK)])
 
 log = setup_logging("app")
 

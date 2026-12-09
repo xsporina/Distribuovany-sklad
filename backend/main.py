@@ -5,7 +5,6 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from backend.api import materials, status, sync
-from backend.api.access import restrict_by_network
 from backend.config import NODE_ID
 from backend.db.connection import get_connection
 
@@ -36,7 +35,6 @@ async def block_until_filled(request: Request, call_next):
 
 app = FastAPI(title="Distribuovaný sklad")
 app.middleware("http")(block_until_filled)
-app.middleware("http")(restrict_by_network)
 
 app.include_router(status.router)
 app.include_router(materials.router)
