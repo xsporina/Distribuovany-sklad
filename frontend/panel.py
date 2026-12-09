@@ -137,21 +137,9 @@ def panel():
                 st.warning("Nový uzol – čaká na naplnenie dátami od ostatných uzlov")
             st.text(f"Materiály: {m['pocet_materialov']}   Pohyby: {m['pocet_pohybov']}\n"
                     f"Kontrolný súčet: {m['kontrolny_sucet'][:12]}")
-            enabled = s["synchronizacia_zapnuta"]
-            if own:
-                # synchronizáciu je možné prepínať iba na vlastnom uzle
-                if st.toggle("Synchronizácia", value=enabled, key=f"sync_{node_id}_{enabled}") != enabled:
-                    try:
-                        requests.put(f"{OWN_URL}/sync/stav", json={"zapnuta": not enabled}, timeout=5)
-                    except requests.RequestException:
-                        pass
-            else:
-                st.caption(f"Synchronizácia: {'zapnutá' if enabled else 'vypnutá'}")
             for target, info in s["outbox"].items():
                 if info["caka"] == 0:
                     st.success(f"→ {target}: všetko odoslané")
-                elif not enabled:
-                    st.info(f"→ {target}: čaká {info['caka']} (synchronizácia vypnutá)")
                 elif info["chyba"]:
                     st.error(f"→ {target}: čaká {info['caka']}, {info['chyba']}")
                 else:

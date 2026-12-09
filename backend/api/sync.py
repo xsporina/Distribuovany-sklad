@@ -1,4 +1,4 @@
-"""Príjem synchronizácie od ostatných uzlov a prepínač synchronizácie.
+"""Príjem synchronizácie od ostatných uzlov.
 
 Príjem je idempotentný, takže duplicitné alebo staršie doručenie nič nepokazí:
   - materiál sa prepíše iba novšou verziou
@@ -8,7 +8,7 @@ Príjem je idempotentný, takže duplicitné alebo staršie doručenie nič nepo
 
 from fastapi import APIRouter, HTTPException
 
-from backend.api.schemas import SyncOperation, SyncToggle
+from backend.api.schemas import SyncOperation
 from backend.config import NODE_ID
 from backend.db.connection import get_connection
 from backend.node_sync.payload import build_payload, checksum
@@ -18,12 +18,6 @@ router = APIRouter()
 
 @router.post("/sync/materials")
 def receive_sync(operation: SyncOperation):
-    # keď je synchronizácia vypnutá, nič neprijíma
-    with get_connection() as connection:
-        enabled = connection.execute("SELECT synchronizacia_zapnuta FROM stav_uzla").fetchone()[0]
-    if not enabled:
-        raise HTTPException(status_code=503, detail=f"Synchronizácia na uzle {NODE_ID} je vypnutá.")
-    
     material = operation.data.material
     movement = operation.data.pohyb
 
@@ -79,12 +73,3 @@ def receive_sync(operation: SyncOperation):
         "uzol": NODE_ID,
         "stav": "aplikovana" if changed else "uz_aktualna",
     }
-
-
-@router.put("/sync/stav")
-def set_sync(toggle: SyncToggle):
-    with get_connection() as connection:
-        connection.execute(
-            "UPDATE stav_uzla SET synchronizacia_zapnuta = %s WHERE id = 1", (toggle.zapnuta,)
-        )
-    return {"uzol": NODE_ID, "zapnuta": toggle.zapnuta}

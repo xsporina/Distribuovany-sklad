@@ -1,6 +1,6 @@
 """Obmedzenie prístupu podľa siete.
 
-Zo SYNC_NETWORK iba: POST /sync/materials, GET /status, GET /db, PUT /sync/stav
+Zo SYNC_NETWORK iba: POST /sync/materials, GET /status, GET /db
 Z LOCAL_NETWORK všetko okrem /sync/materials
 Z 127.0.0.1 všetko (healthcheck)
 Inak chyba 403.
@@ -17,7 +17,6 @@ ALLOWED_FROM_SYNC_NETWORK = {
     ("POST", "/sync/materials"),
     ("GET", "/status"),
     ("GET", "/db"),
-    ("PUT", "/sync/stav"),
 }
 
 

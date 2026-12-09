@@ -37,7 +37,7 @@ def log_error_once(key: str, message: str) -> None:
 def node_state() -> dict:
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            cursor.execute("SELECT synchronizacia_zapnuta, naplneny FROM stav_uzla")
+            cursor.execute("SELECT naplneny FROM stav_uzla")
             return cursor.fetchone()
 
 
@@ -142,11 +142,10 @@ while True:
     HEARTBEAT_FILE.write_text(str(time.time()))
     try:
         state = node_state()
-        if state["synchronizacia_zapnuta"]:
-            if not state["naplneny"]:
-                fill_node()
-            for peer in PEER_IDS:
-                sync_target(peer)
+        if not state["naplneny"]:
+            fill_node()
+        for peer in PEER_IDS:
+            sync_target(peer)
     except Exception:
         # chyba nesmie zastaviť worker
         log.exception("Chyba synchronizácie")

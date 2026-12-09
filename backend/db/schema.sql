@@ -47,13 +47,11 @@ CREATE TABLE IF NOT EXISTS logy (
 );
 
 -- stav uzla (jeden riadok)
---   synchronizacia_zapnuta - prepínač v paneli, keď je vypnutá, zmeny čakajú v outboxe
 --   naplneny - nový uzol si najprv stiahne dáta od ostatných, dovtedy odmieta zápisy
 CREATE TABLE IF NOT EXISTS stav_uzla (
     id INTEGER PRIMARY KEY CHECK (id = 1),
-    synchronizacia_zapnuta BOOLEAN NOT NULL,
     naplneny BOOLEAN NOT NULL
 );
-INSERT INTO stav_uzla (id, synchronizacia_zapnuta, naplneny)
-VALUES (1, FALSE, FALSE)
+INSERT INTO stav_uzla (id, naplneny)
+VALUES (1, FALSE)
 ON CONFLICT (id) DO NOTHING;

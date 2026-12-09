@@ -53,7 +53,3 @@ class SyncOperation(BaseModel):
     zdrojovy_uzol: str
     kontrolny_sucet: str
     data: SyncPayload
-
-
-class SyncToggle(BaseModel):
-    zapnuta: bool

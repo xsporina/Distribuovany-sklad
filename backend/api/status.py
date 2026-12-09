@@ -44,12 +44,11 @@ def get_status():
             )
             outbox = {row["cielovy_uzol"]: row for row in cursor.fetchall()}
 
-            cursor.execute("SELECT synchronizacia_zapnuta, naplneny FROM stav_uzla")
+            cursor.execute("SELECT naplneny FROM stav_uzla")
             state = cursor.fetchone()
 
     return {
         "uzol": NODE_ID,
-        "synchronizacia_zapnuta": state["synchronizacia_zapnuta"],
         "naplneny": state["naplneny"],
         # čo čaká v outboxe pre každý uzol
         "outbox": {
