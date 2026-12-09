@@ -1,9 +1,4 @@
-"""Logovanie uzla do jeho vlastnej databázy (tabuľka logy).
-
-Použitie:  log = setup_logging("worker")  a potom  log.info("...").
-Každý záznam sa uloží do tabuľky logy a zároveň vypíše na výstup
-kontajnera (docker logs).
-"""
+"""Logovanie do databázy (tabuľka logy) a na konzolu."""
 
 import logging
 from datetime import datetime, timezone
@@ -25,8 +20,7 @@ class DatabaseHandler(logging.Handler):
                      record.levelname, record.getMessage()),
                 )
         except Exception:
-            # Keď databáza nebeží, log sa do nej neuloží – ale nesmie to zhodiť
-            # program. Na výstupe kontajnera (docker logs) záznam ostane.
+            # keď nebeží databáza, log sa neuloží, ale program nesmie spadnúť
             pass
 
 

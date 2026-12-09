@@ -1,4 +1,4 @@
-"""Tvar dát, ktoré API prijíma (Pydantic ich automaticky skontroluje)."""
+"""Modely pre API (pydantic)."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -21,7 +21,7 @@ class MaterialMovement(BaseModel):
     mnozstvo_kg: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
 
 
-# --- Replikácia medzi uzlami ---------------------------------------------
+# modely pre replikáciu
 
 class MaterialState(BaseModel):
     id: str

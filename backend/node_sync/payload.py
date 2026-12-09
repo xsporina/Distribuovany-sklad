@@ -1,9 +1,7 @@
-"""Integrita: kontrolný súčet (SHA-256) replikovaných dát.
+"""Kontrolný súčet (SHA-256) replikovaných dát.
 
-Odosielateľ aj príjemca prevedú dáta na rovnaký tvar (množstvo ako text
-s dvoma desatinnými miestami, čas v UTC, zoradené kľúče) a z neho počítajú
-súčet. Ak sa dáta cestou poškodia, súčty sa nezhodujú a príjemca operáciu
-odmietne. Rovnaký súčet používa aj manifest uzla (/status).
+Odosielateľ aj príjemca dáta upravia do rovnakého tvaru a spočítajú súčet.
+Ak sa nezhoduje, príjemca operáciu odmietne. Používa ho aj manifest v /status.
 """
 
 import hashlib
@@ -36,7 +34,7 @@ def movement_payload(row) -> dict:
 
 
 def build_payload(material, movement=None, deleted=False) -> dict:
-    """Jedna replikovaná operácia: zmena materiálu (príp. s pohybom) alebo zmazanie."""
+    """Jedna operácia na replikáciu: zmena alebo zmazanie materiálu."""
     return {
         "material": material_payload(material),
         "pohyb": movement_payload(movement) if movement is not None else None,

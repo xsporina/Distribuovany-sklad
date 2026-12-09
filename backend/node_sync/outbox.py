@@ -1,4 +1,4 @@
-"""Zápis zmeny do outboxu – trvalá evidencia neodoslaných operácií."""
+"""Zápis zmien do outboxu."""
 
 from uuid import uuid4
 
@@ -9,11 +9,10 @@ from backend.node_sync.payload import build_payload, checksum
 
 
 def enqueue_material_change(cursor, material, movement=None, deleted=False) -> None:
-    """Zapíše zmenu do outboxu – pre každý ostatný uzol jeden riadok.
-    Beží v tej istej transakcii ako samotná zmena: buď sa uloží oboje, alebo nič."""
+    """Zapíše zmenu do outboxu pre každý ostatný uzol (v tej istej transakcii ako zmena)."""
     payload = build_payload(material, movement, deleted)
     payload_checksum = checksum(payload)
-    operation_id = uuid4()  # rovnaké ID pre všetky cieľové uzly
+    operation_id = uuid4()  # rovnaké ID pre všetky uzly
 
     for target in PEER_IDS:
         cursor.execute(

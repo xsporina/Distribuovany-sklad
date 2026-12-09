@@ -1,15 +1,9 @@
-"""Synchronizačný worker – beží v samostatnom kontajneri.
+"""Worker na synchronizáciu, beží v samostatnom kontajneri.
 
-Každé 2 sekundy prejde outbox a pošle čakajúce operácie ostatným uzlom:
-  * operácie ide v poradí, v akom vznikli (ORDER BY poradie),
-  * riadok z outboxu zmaže až po potvrdení od cieľa (HTTP 200)
-    → doručenie „at least once“; duplicity rieši idempotentný príjem
-    (backend/api/sync.py),
-  * pri chybe (uzol nedostupný, timeout, odmietnutie) zapíše chybu, prestane
-    posielať na tento uzol a skúsi to znova v ďalšom kole. Nič sa nestratí.
-
-Nový uzol (prázdna databáza) sa ešte pred odosielaním naplní dátami
-od ostatných uzlov (fill_node).
+Každé 2 sekundy prejde outbox a pošle operácie ostatným uzlom v poradí, v akom vznikli.
+Z outboxu ich zmaže až po potvrdení od cieľa (at least once), duplicity rieši príjem v sync.py.
+Pri chybe to skúsi znova v ďalšom kole.
+Nový uzol sa pred odosielaním naplní dátami od ostatných (fill_node).
 """
 
 import time
@@ -25,14 +19,12 @@ from backend.db.logs import setup_logging
 
 SYNC_INTERVAL_SECONDS = 2
 REQUEST_TIMEOUT_SECONDS = 3
-# Healthcheck kontajnera kontroluje, či sa tento súbor nedávno zmenil.
+# healthcheck kontroluje, či sa tento súbor nedávno zmenil
 HEARTBEAT_FILE = Path("/tmp/worker-heartbeat")
 
-# Logy sa ukladajú do tabuľky logy (backend/db/logs.py).
 log = setup_logging("worker")
 
-# Posledná zapísaná chyba pre každý uzol – tá istá chyba sa do logu
-# nezapisuje každé 2 sekundy znova, iba keď sa zmení.
+# aby sa tá istá chyba nelogovala každé 2 sekundy
 last_error: dict[str, str] = {}
 
 
@@ -50,14 +42,8 @@ def node_state() -> dict:
 
 
 def fill_node() -> None:
-    """Naplní nový uzol: stiahne si obsah databáz ostatných uzlov (GET /db)
-    a uloží ho k sebe. Pri rovnakom materiáli od viacerých uzlov vyhrá
-    novšia verzia – rovnako ako pri bežnej replikácii.
-
-    Čaká, kým odpovedia všetky ostatné uzly, aby nevynechal niečie dáta.
-    Pri prvom spustení celého systému sú všetky uzly prázdne – naplnia sa
-    „ničím“ a hneď môžu pracovať.
-    """
+    """Naplní nový uzol dátami z ostatných uzlov (GET /db).
+    Pri rovnakom materiáli vyhrá novšia verzia. Čaká, kým odpovedia všetky uzly."""
     peer_data = []
     for peer in PEER_IDS:
         try:
@@ -93,8 +79,7 @@ def fill_node() -> None:
                      p["mnozstvo_kg"], p["vysledna_verzia"], p["vytvorene"]),
                 )
 
-        # Ak sa obnovili aj vlastné záznamy uzla (napr. A-MAT-3), číslovanie
-        # pokračuje za nimi – ďalší nový materiál bude A-MAT-4, nie A-MAT-1.
+        # číslovanie ID pokračuje za obnovenými záznamami (A-MAT-4, nie A-MAT-1)
         for table, sequence in (("materialy", "materialy_id_seq"), ("pohyby", "pohyby_id_seq")):
             connection.execute(
                 f"""
@@ -110,7 +95,7 @@ def fill_node() -> None:
 
 
 def send(target: str, item: dict) -> None:
-    """Pošle jednu operáciu; pri akomkoľvek neúspechu vyhodí výnimku."""
+    """Pošle jednu operáciu, pri chybe vyhodí výnimku."""
     body = {
         "operacia_id": str(item["operacia_id"]),
         "zdrojovy_uzol": NODE_ID,
@@ -128,7 +113,7 @@ def send(target: str, item: dict) -> None:
 
 
 def sync_target(target: str) -> None:
-    """Odošle uzlu `target` všetko, čo preň čaká v outboxe."""
+    """Pošle uzlu všetko, čo preň čaká v outboxe."""
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(
@@ -143,10 +128,10 @@ def sync_target(target: str) -> None:
                         (str(error), item["poradie"]),
                     )
                     log_error_once(target, f"-> {target}: {error} (čaká v outboxe)")
-                    return  # ďalšie operácie by tiež zlyhali a musia ísť v poradí
+                    return  # ostatné musia ísť v poradí
 
                 cursor.execute("DELETE FROM outbox WHERE poradie = %s", (item["poradie"],))
-                connection.commit()  # potvrdené = zmazané z outboxu
+                connection.commit()  # zmazané z outboxu
                 if last_error.pop(target, None):
                     log.info("-> %s: spojenie obnovené", target)
                 log.info("-> %s: odoslané %s v%s", target, item["material_id"],
@@ -163,6 +148,6 @@ while True:
             for peer in PEER_IDS:
                 sync_target(peer)
     except Exception:
-        # Chyba jedného kola (napr. reštart databázy) worker nezastaví.
+        # chyba nesmie zastaviť worker
         log.exception("Chyba synchronizácie")
     time.sleep(SYNC_INTERVAL_SECONDS)

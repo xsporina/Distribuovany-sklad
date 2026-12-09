@@ -1,12 +1,9 @@
-"""Obmedzenie prístupu podľa siete, z ktorej požiadavka prišla.
+"""Obmedzenie prístupu podľa siete.
 
-Zo synchronizačnej siete uzlov (SYNC_NETWORK) iba:
-  POST /sync/materials  – príjem zmien od ostatných uzlov
-  GET  /status, GET /db – čítanie pre stavový panel
-  PUT  /sync/stav       – prepínač synchronizácie v paneli
-Z lokálnej siete budovy (LOCAL_NETWORK) všetko okrem /sync/materials.
-Z 127.0.0.1 všetko (healthcheck kontajnera).
-Všetko ostatné uzol odmietne s chybou 403.
+Zo SYNC_NETWORK iba: POST /sync/materials, GET /status, GET /db, PUT /sync/stav
+Z LOCAL_NETWORK všetko okrem /sync/materials
+Z 127.0.0.1 všetko (healthcheck)
+Inak chyba 403.
 """
 
 from ipaddress import ip_address

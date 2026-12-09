@@ -1,7 +1,7 @@
 CREATE SEQUENCE IF NOT EXISTS materialy_id_seq;
 CREATE SEQUENCE IF NOT EXISTS pohyby_id_seq;
 
--- Aktuálny stav materiálu. ID má predponu uzla (A-MAT-1).
+-- materiály, ID má predponu uzla (A-MAT-1)
 CREATE TABLE IF NOT EXISTS materialy (
     id VARCHAR(50) PRIMARY KEY,
     sklad_id TEXT NOT NULL,
@@ -11,8 +11,7 @@ CREATE TABLE IF NOT EXISTS materialy (
     upravene TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- História pohybov (príjem / výdaj). Záznamy sa nemenia.
--- So zmazaním materiálu sa zmažú aj jeho pohyby.
+-- pohyby (príjem / výdaj), po zmazaní materiálu sa zmažú aj jeho pohyby
 CREATE TABLE IF NOT EXISTS pohyby (
     id VARCHAR(50) PRIMARY KEY,
     material_id VARCHAR(50) NOT NULL REFERENCES materialy (id) ON DELETE CASCADE,
@@ -23,8 +22,8 @@ CREATE TABLE IF NOT EXISTS pohyby (
     vytvorene TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Outbox: neodoslané operácie, jeden riadok pre každý cieľový uzol.
--- Riadok sa zmaže, až keď cieľový uzol operáciu potvrdí.
+-- outbox: neodoslané operácie, jeden riadok pre každý cieľový uzol
+-- zmaže sa až po potvrdení od cieľového uzla
 CREATE TABLE IF NOT EXISTS outbox (
     poradie BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     operacia_id UUID NOT NULL,
@@ -38,7 +37,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     posledna_chyba TEXT
 );
 
--- Stavový panel ich načíta zo všetkých uzlov (GET /db) a zoradí podľa času.
+-- logy uzla, panel ich berie cez GET /db
 CREATE TABLE IF NOT EXISTS logy (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     cas TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -47,9 +46,9 @@ CREATE TABLE IF NOT EXISTS logy (
     sprava TEXT NOT NULL
 );
 
--- Stav uzla (jeden riadok):
---   synchronizacia_zapnuta – prepínač v paneli; keď je vypnutá, worker nič neodosiela a zmeny čakajú v outboxe,
---   naplneny – nový uzol (prázdna databáza) si najprv stiahne dáta od ostatných uzlov (worker.py, fill_node); dovtedy odmieta zápisy.
+-- stav uzla (jeden riadok)
+--   synchronizacia_zapnuta - prepínač v paneli, keď je vypnutá, zmeny čakajú v outboxe
+--   naplneny - nový uzol si najprv stiahne dáta od ostatných, dovtedy odmieta zápisy
 CREATE TABLE IF NOT EXISTS stav_uzla (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     synchronizacia_zapnuta BOOLEAN NOT NULL,

@@ -1,6 +1,4 @@
-# Spustenie uzla:  docker compose up -d --build
-# Všetko, čo sa líši medzi uzlami, je v .env daného uzla.
-# Názov projektu (sklad-b) aj sieťový alias sa odvodia z NODE_ID.
+# spustenie: docker compose up -d --build
 name: sklad-${NODE_ID:?Chýba NODE_ID v .env}
 
 services:
@@ -10,8 +8,7 @@ services:
     ports:
       - "8000:8000"
     networks:
-      # Požiadavky na port 8000 idú cez lokálnu sieť uzla, nie cez sklad-sync
-      # (inak by z bežnej siete vyzerali ako od iného uzla – backend/api/access.py).
+      # port 8000 ide cez lokálnu sieť, nie cez sklad-sync (kvôli access.py)
       default:
         gw_priority: 1
       sync:
@@ -19,7 +16,7 @@ services:
           - sklad-${NODE_ID}
     environment: &app_environment
       NODE_ID: ${NODE_ID}
-      # Všetky uzly systému; uzol X je dostupný ako http://sklad-x:8000
+      # zoznam uzlov, uzol X je na http://sklad-x:8000
       NODES: ${NODES:-A,B,C}
       DB_HOST: db
       DB_PORT: 5432
@@ -73,9 +70,8 @@ services:
       start_period: 15s
       retries: 3
 
-  # Stavový panel (Streamlit) – zobrazuje všetky uzly, pýta sa ich
-  # cez sieť sklad-sync (iba GET /status, GET /db a PUT /sync/stav).
-  # Predvolene sa nespúšťa; zapne sa: docker compose --profile panel up -d
+  # panel (Streamlit), predvolene sa nespúšťa
+  # zapnutie: docker compose --profile panel up -d
   panel:
     build: .
     image: sklad-app

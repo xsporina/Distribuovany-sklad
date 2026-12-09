@@ -4,8 +4,7 @@ import psycopg
 
 
 def get_connection():
-    """Spojenie s databázou uzla. Použitie: `with get_connection() as c:` –
-    na konci bloku sa transakcia potvrdí (pri chybe sa vráti späť)."""
+    """Spojenie s databázou, na konci bloku with sa transakcia potvrdí."""
     return psycopg.connect(
         host=os.environ["DB_HOST"],
         port=os.environ["DB_PORT"],

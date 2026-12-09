@@ -1,10 +1,7 @@
-"""Endpointy na prácu s materiálmi: vytvorenie, zoznam, premenovanie,
-pohyb (príjem / výdaj) a zmazanie.
+"""Endpointy pre materiály.
 
-Každá zmena sa v tej istej transakcii zapíše aj do outboxu
-(enqueue_material_change) – odtiaľ ju worker pošle ostatným uzlom.
-Uzol preto funguje aj počas výpadku siete: zmena sa uloží lokálne
-a odošle sa, keď bude spojenie späť.
+Každá zmena sa v tej istej transakcii zapíše aj do outboxu,
+odtiaľ ju worker pošle ostatným uzlom.
 """
 
 from fastapi import APIRouter, HTTPException
@@ -18,13 +15,11 @@ from backend.node_sync.outbox import enqueue_material_change
 
 router = APIRouter()
 
-# Zmeny dát sa zapisujú do tabuľky logy (backend/db/logs.py).
 log = setup_logging("app")
 
 
 def lock_own_material(cursor, material_id: str) -> dict:
-    """Uzamkne materiál na úpravu. Upravovať ho smie iba uzol, ktorý ho vlastní –
-    vďaka tomu nemôžu vzniknúť konflikty dvoch súčasných úprav na rôznych uzloch."""
+    """Zamkne materiál, upravovať ho môže iba uzol, ktorý ho vlastní."""
     cursor.execute("SELECT * FROM materialy WHERE id = %s FOR UPDATE", (material_id,))
     material = cursor.fetchone()
     if material is None:
@@ -49,7 +44,7 @@ def get_materials():
 def create_material(material: MaterialCreate):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
-            # Jedinečné ID v celom systéme: predpona uzla + poradové číslo.
+            # ID = predpona uzla + poradové číslo
             cursor.execute("SELECT nextval('materialy_id_seq') AS n")
             material_id = f"{NODE_ID}-MAT-{cursor.fetchone()['n']}"
 
@@ -131,7 +126,7 @@ def delete_material(material_id: str):
     with get_connection() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
             material = lock_own_material(cursor, material_id)
-            # Zmaže materiál aj jeho pohyby (ON DELETE CASCADE).
+            # pohyby sa zmažú cez ON DELETE CASCADE
             cursor.execute("DELETE FROM materialy WHERE id = %s", (material_id,))
             enqueue_material_change(cursor, material, deleted=True)
 

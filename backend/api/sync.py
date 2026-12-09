@@ -1,12 +1,9 @@
-"""Synchronizácia:
-  POST /sync/materials – príjem replikovanej zmeny od iného uzla,
-  PUT  /sync/stav      – zapnutie / vypnutie synchronizácie (prepínač v paneli).
+"""Príjem synchronizácie od ostatných uzlov a prepínač synchronizácie.
 
-Príjem je idempotentný – tá istá operácia doručená dvakrát (alebo staršia
-verzia doručená po novšej) nič nepokazí:
-  * materiál sa prepíše iba novšou verziou (WHERE verzia < nová verzia),
-  * pohyb sa vloží iba ak ešte neexistuje (ON CONFLICT DO NOTHING),
-  * zmazanie už zmazaného materiálu nič neurobí.
+Príjem je idempotentný, takže duplicitné alebo staršie doručenie nič nepokazí:
+  - materiál sa prepíše iba novšou verziou
+  - pohyb sa vloží iba ak ešte neexistuje
+  - zmazanie už zmazaného nič neurobí
 """
 
 from fastapi import APIRouter, HTTPException
@@ -21,7 +18,7 @@ router = APIRouter()
 
 @router.post("/sync/materials")
 def receive_sync(operation: SyncOperation):
-    # Vypnutá synchronizácia = uzol nič neprijíma (odosielateľ to skúsi neskôr).
+    # keď je synchronizácia vypnutá, nič neprijíma
     with get_connection() as connection:
         enabled = connection.execute("SELECT synchronizacia_zapnuta FROM stav_uzla").fetchone()[0]
     if not enabled:
@@ -30,7 +27,7 @@ def receive_sync(operation: SyncOperation):
     material = operation.data.material
     movement = operation.data.pohyb
 
-    # 1. Integrita – dáta sa cestou nesmeli zmeniť.
+    # kontrola kontrolného súčtu
     payload = build_payload(
         material.model_dump(),
         movement.model_dump() if movement else None,
@@ -39,7 +36,7 @@ def receive_sync(operation: SyncOperation):
     if checksum(payload) != operation.kontrolny_sucet:
         raise HTTPException(status_code=422, detail="Kontrolný súčet nesedí.")
 
-    # 2. Konflikty – materiál smie meniť iba jeho vlastník.
+    # materiál môže posielať iba jeho vlastník
     if material.sklad_id != operation.zdrojovy_uzol:
         raise HTTPException(status_code=409, detail="Uzol môže replikovať iba svoje materiály.")
 
@@ -76,7 +73,7 @@ def receive_sync(operation: SyncOperation):
                      movement.mnozstvo_kg, movement.vysledna_verzia, movement.vytvorene),
                 ).rowcount
 
-    # „uz_aktualna“ = duplicitné / staršie doručenie, nič sa nezmenilo.
+    # uz_aktualna = nič sa nezmenilo (duplicita alebo staršia verzia)
     return {
         "operacia_id": str(operation.operacia_id),
         "uzol": NODE_ID,

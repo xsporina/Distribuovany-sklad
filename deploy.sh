@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
-# Nasadenie jedného uzla skladu na Linux server.
+# nasadenie jedného uzla
+# použitie: sudo bash deploy.sh (v priečinku projektu, s pripraveným .env)
 #
-# Použitie (na serveri, v priečinku projektu, s pripraveným .env):
-#   sudo bash deploy.sh
-#
-# Prvý uzol (prázdny SWARM_JOIN_TOKEN v .env) založí swarm a sieť sklad-sync
-# a vypíše token pre ďalšie uzly. Ostatné uzly sa s tokenom pripoja.
+# prvý uzol (prázdny SWARM_JOIN_TOKEN) založí swarm a vypíše token pre ostatné uzly
 set -euo pipefail
 cd "$(dirname "$0")"
 

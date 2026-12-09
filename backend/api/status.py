@@ -1,10 +1,9 @@
-"""Monitoring uzla:
-  GET /health – healthcheck kontajnera (funguje API aj databáza?),
-  GET /status – stav synchronizácie a manifest dát,
-  GET /db     – obsah databázy pre stavový panel (aj logy uzla).
+"""Stav uzla:
+  GET /health - healthcheck
+  GET /status - stav synchronizácie a manifest
+  GET /db     - obsah databázy pre panel
 
-Manifest = počty, ID, verzie a kontrolné súčty dát uzla. Dva uzly s rovnakými
-dátami majú rovnaký celkový kontrolný súčet – stačí ich porovnať.
+Manifest = počty, ID, verzie a kontrolné súčty dát. Uzly s rovnakými dátami majú rovnaký celkový súčet.
 """
 
 import psycopg
@@ -52,7 +51,7 @@ def get_status():
         "uzol": NODE_ID,
         "synchronizacia_zapnuta": state["synchronizacia_zapnuta"],
         "naplneny": state["naplneny"],
-        # Koľko operácií čaká na odoslanie každému uzlu a prečo.
+        # čo čaká v outboxe pre každý uzol
         "outbox": {
             peer: {
                 "caka": outbox[peer]["caka"] if peer in outbox else 0,
@@ -74,9 +73,9 @@ def get_status():
 
 @router.get("/db")
 def get_database_content():
-    """Obsah databázy – pre stavový panel a na naplnenie nového uzla (worker.py)."""
+    """Obsah databázy pre panel a naplnenie nového uzla."""
     with get_connection() as connection:
-        # Všetky dotazy vidia databázu z toho istého okamihu.
+        # aby všetky dotazy videli ten istý stav
         connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute("SELECT * FROM materialy ORDER BY id")
@@ -90,7 +89,7 @@ def get_database_content():
                 """
             )
             outbox = cursor.fetchall()
-            # Posledných 200 logov uzla (panel ich spojí zo všetkých uzlov).
+            # posledných 200 logov
             cursor.execute(
                 "SELECT cas, zdroj, uroven, sprava FROM logy ORDER BY cas DESC, id DESC LIMIT 200"
             )

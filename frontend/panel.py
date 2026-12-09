@@ -1,14 +1,11 @@
-"""Stavový panel distribuovaného skladu (Streamlit).
+"""Stavový panel (Streamlit).
 
-Každé 3 sekundy sa opýta všetkých uzlov (GET /status a GET /db) a zobrazí
-ich stav a obsah databáz vedľa seba, aby sa dali porovnať. Logy, ktoré si
-každý uzol ukladá do svojej databázy, spojí do jednej tabuľky podľa času.
+Každé 3 sekundy načíta stav a databázy všetkých uzlov a zobrazí ich vedľa seba.
+Logy zo všetkých uzlov spojí do jednej tabuľky.
 
 Spustenie:
-  * na uzle – kontajner „panel“ (docker compose --profile panel up -d);
-    uzly nájde v sieti sklad-sync podľa NODES (http://sklad-a:8000, ...),
-  * na notebooku – streamlit run frontend/panel.py; adresy uzlov sú vo
-    frontend/.env (NODE_URLS=http://10.1.0.10:8000,...).
+  - na uzle: docker compose --profile panel up -d
+  - na notebooku: streamlit run frontend/panel.py (adresy uzlov vo frontend/.env, NODE_URLS=...)
 """
 
 import os
@@ -27,10 +24,10 @@ else:
     NODE_URLS = [f"http://sklad-{n.strip().lower()}:8000" for n in os.environ["NODES"].split(",")]
 
 
-# --- Komunikácia s uzlami ---------------------------------------------------
+# komunikácia s uzlami
 
 def load_node(url):
-    """Stav a obsah databázy uzla, alebo None, ak uzol neodpovedá."""
+    """Stav a databáza uzla, alebo None ak neodpovedá."""
     try:
         status = requests.get(f"{url}/status", timeout=2).json()
         db = requests.get(f"{url}/db", timeout=2).json()
@@ -49,14 +46,14 @@ def call_api(method, url, **kwargs):
     st.rerun()
 
 
-# --- Stránka ---------------------------------------------------------------
+# stránka
 
 st.set_page_config(page_title="Stav uzlov", layout="wide")
 st.title("Distribuovaný sklad – stav uzlov")
 
 
 def edit_section():
-    """Formuláre na zmenu dát – materiál sa dá meniť iba na uzle, ktorý ho vlastní."""
+    """Formuláre na úpravu dát (materiál sa dá meniť iba na uzle, ktorý ho vlastní)."""
     st.subheader("Úpravy")
     if "vysledok" in st.session_state:
         st.info(st.session_state.pop("vysledok"))
@@ -112,7 +109,7 @@ def panel():
         + ("**Dáta sú zhodné.**" if len(checksums) == 1 else "**Dáta sa líšia.**")
     )
 
-    # Stav uzlov + prepínač synchronizácie
+    # stav uzlov
     st.subheader("Stav uzlov")
     for column, url, node in zip(st.columns(len(nodes)), NODE_URLS, nodes):
         with column:
@@ -139,7 +136,7 @@ def panel():
                 else:
                     st.info(f"→ {target}: odosiela sa {info['caka']}")
 
-    # Obsah databáz vedľa seba
+    # databázy vedľa seba
     for table, title in [("materialy", "Materiály"), ("pohyby", "Pohyby"), ("outbox", "Outbox")]:
         st.subheader(title)
         for column, url, node in zip(st.columns(len(nodes)), NODE_URLS, nodes):
@@ -150,7 +147,7 @@ def panel():
                     st.caption(f"Uzol {node['db']['uzol']}")
                     st.dataframe(node["db"][table], hide_index=True)
 
-    # Logy všetkých uzlov spolu, najnovšie navrchu
+    # logy zo všetkých uzlov
     st.subheader("Logy uzlov")
     logs = [
         {"Čas": datetime.fromisoformat(row["cas"]).astimezone(), "Uzol": node["db"]["uzol"],
