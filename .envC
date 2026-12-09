@@ -1,0 +1,24 @@
+# nastavenie uzla, na každom serveri iné
+# mení sa NODE_ID, SWARM_ADDR, LOCAL_NETWORK a na ďalších uzloch aj SWARM_MANAGER a SWARM_JOIN_TOKEN
+
+# A, B alebo C
+NODE_ID=C
+
+# databáza
+POSTGRES_DB=sklad
+POSTGRES_USER=sklad
+POSTGRES_PASSWORD=heslo123
+
+# swarm, adresa servera v sieti
+# (A 192.168.50.11, B 192.168.50.12, C 192.168.50.13)
+SWARM_ADDR=192.168.50.13
+# na prvom uzle prázdne (deploy.sh ich vypíše), na ostatných vyplniť
+SWARM_MANAGER=
+SWARM_JOIN_TOKEN=
+
+# sieť sklad-sync, z nej ide iba synchronizácia
+SYNC_NETWORK=10.10.0.0/24
+
+# sieť budovy tohto uzla
+# (A 10.1.0.0/24, B 10.2.0.0/24, C 10.3.0.0/24)
+LOCAL_NETWORK=10.3.0.0/24
