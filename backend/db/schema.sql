@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS logy (
 );
 
 -- stav uzla (jeden riadok)
---   naplneny - nový uzol si najprv stiahne dáta od ostatných, dovtedy odmieta zápisy
+-- naplneny - nový uzol si najprv stiahne dáta od ostatných, dovtedy odmieta zápisy
 CREATE TABLE IF NOT EXISTS stav_uzla (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     naplneny BOOLEAN NOT NULL

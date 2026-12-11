@@ -1,11 +1,8 @@
 """Obmedzenie prístupu podľa siete.
 
-Každý router má v svojom riadku APIRouter(dependencies=[only_from(...)]) uvedené, z ktorých sietí
+Každý router má vo svojom riadku APIRouter(dependencies=[only_from(...)]) uvedené, z ktorých sietí
 sa naň dá pristupovať. 127.0.0.1 je povolený vždy (healthcheck a stavový panel), inak chyba 403.
 
-  materials  - LOCAL_NETWORK (obsluha uzla)
-  sync       - SYNC_NETWORK  (ostatné uzly)
-  status     - LOCAL_NETWORK aj SYNC_NETWORK
 """
 
 from ipaddress import ip_address
